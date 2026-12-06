@@ -1,0 +1,116 @@
+import { ApiError } from "@/shared/api/api-error";
+
+export const UNAVAILABLE_LESSON_CONTENT = "UNAVAILABLE_LESSON_CONTENT";
+
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const isId = (value) => typeof value === "string" && uuid.test(value);
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const isOrder = (value) => Number.isInteger(value) && value >= 0 && value <= 2_147_483_647;
+const distinct = (values) => new Set(values).size === values.length;
+const ordered = (entities) => [...entities].sort((left, right) => left.orderIndex - right.orderIndex);
+
+// Match Java String.isBlank, including its nonbreaking-space exceptions.
+function hasText(value) {
+  if (typeof value !== "string") return false;
+  for (const character of value) {
+    const code = character.charCodeAt(0);
+    if ((code >= 9 && code <= 13) || (code >= 28 && code <= 31)) continue;
+    if (!/\p{Z}/u.test(character) || code === 0x00a0 || code === 0x2007 || code === 0x202f) return true;
+  }
+  return false;
+}
+
+function requireContent(valid) {
+  if (!valid) {
+    throw new ApiError({
+      code: UNAVAILABLE_LESSON_CONTENT,
+      message: "Nội dung bài học hiện không khả dụng.",
+    });
+  }
+}
+
+function isTranslation(entry) {
+  return isObject(entry) && hasText(entry.de) && hasText(entry.en) && hasText(entry.vi);
+}
+
+function validText(text) {
+  if (!isObject(text) || text.version !== 1) return false;
+  switch (text.purpose) {
+    case "CONTEXT_TRANSCRIPT":
+      return hasText(text.contextVi) && Array.isArray(text.dialogue) && text.dialogue.length > 0
+        && text.dialogue.every((line) => isTranslation(line) && hasText(line.speaker));
+    case "VOCABULARY":
+      return Array.isArray(text.entries) && text.entries.length > 0 && text.entries.every(isTranslation);
+    default:
+      return false;
+  }
+}
+
+function requireOrderedEntities(entities) {
+  requireContent(Array.isArray(entities) && entities.length > 0
+    && entities.every((entity) => isObject(entity) && isId(entity.id) && isOrder(entity.orderIndex))
+    && distinct(entities.map(({ id }) => id)) && distinct(entities.map(({ orderIndex }) => orderIndex)));
+}
+
+function resolveStructuredLesson(lesson) {
+  requireContent(isId(lesson.id) && hasText(lesson.title) && typeof lesson.description === "string"
+    && hasText(lesson.level) && isOrder(lesson.orderIndex)
+    && isOrder(lesson.estimatedMinutes) && lesson.estimatedMinutes > 0
+    && typeof lesson.freePreview === "boolean" && typeof lesson.completed === "boolean"
+    && hasText(lesson.createdAt) && hasText(lesson.updatedAt)
+    && [lesson.previousLessonId, lesson.nextLessonId].every((id) => id === null || isId(id)));
+  requireOrderedEntities(lesson.items);
+  requireOrderedEntities(lesson.milestones);
+
+  const items = new Map();
+  for (const item of lesson.items) {
+    requireContent(["TEXT", "MEDIA", "QUIZ"].includes(item.type) && hasText(item.title)
+      && typeof item.description === "string" && typeof item.content === "string"
+      && isOrder(item.estimatedMinutes) && item.estimatedMinutes > 0
+      && hasText(item.createdAt) && hasText(item.updatedAt)
+      && [item.mediaId, item.quizId].every((id) => id === null || isId(id)));
+    if (item.textFormat === "STRUCTURED_V1") {
+      requireContent(item.type === "TEXT" && item.mediaId === null && item.quizId === null
+        && validText(item.structuredText));
+    } else {
+      requireContent(item.textFormat === "PLAIN_TEXT" && item.structuredText == null);
+    }
+    items.set(item.id, item);
+  }
+
+  const activityIds = new Set();
+  return ordered(lesson.milestones).map((milestone) => {
+    requireContent(hasText(milestone.title));
+    requireOrderedEntities(milestone.activities);
+    const activities = ordered(milestone.activities).map((activity) => {
+      requireContent(!activityIds.has(activity.id));
+      activityIds.add(activity.id);
+      const purpose = activity.role === "CONTEXT" ? "CONTEXT_TRANSCRIPT" : activity.role;
+      requireContent((activity.role === "CONTEXT" || activity.role === "VOCABULARY")
+        && Array.isArray(activity.contentRefs) && activity.contentRefs.length > 0
+        && distinct(activity.contentRefs));
+      const content = activity.contentRefs.map((id) => {
+        const item = items.get(id);
+        requireContent(item?.structuredText?.purpose === purpose);
+        return { id, title: item.title, text: item.structuredText };
+      });
+      return { id: activity.id, role: activity.role, content };
+    });
+    return { id: milestone.id, title: milestone.title, activities };
+  });
+}
+
+export function selectLessonContent(lesson, requestedLessonId) {
+  requireContent(isObject(lesson) && lesson.id === requestedLessonId);
+  if (lesson.structureMode === "C_LITE") {
+    return { lesson, milestones: resolveStructuredLesson(lesson) };
+  }
+
+  // Legacy responses can omit the new fields. Never pass structured text to the flat renderer.
+  requireContent((lesson.structureMode === undefined || lesson.structureMode === "LEGACY_FLAT")
+    && (lesson.milestones === undefined || (Array.isArray(lesson.milestones) && !lesson.milestones.length))
+    && (lesson.items === undefined || (Array.isArray(lesson.items) && lesson.items.every((item) =>
+      isObject(item) && (item.textFormat === undefined || item.textFormat === "PLAIN_TEXT")
+      && item.structuredText == null))));
+  return { lesson, milestones: null };
+}

@@ -1,0 +1,243 @@
+{
+  "fixtureId": "DH-GL01-S1-TEXT-R1",
+  "status": "INTERNAL_TEST_DESIGN",
+  "source": {
+    "fixtureId": "DH-GL01-R1",
+    "sha256": "3e7af79ed62f7c8b53e85d8b1efe05aefb9bee9012b134d0d1740f4a215a7df6"
+  },
+  "contractNotice": "Conceptual fixture only; not an API payload, migration, seed or permission to publish. Symbolic IDs require mapping to actual entities. Separate isolated test lesson, not the complete Golden Lesson. No progress, quiz, audio, completion or publication authorization.",
+  "lesson": {
+    "titleDe": "Begrüßung und Abschied — S1 Text Foundation (Test)",
+    "cefr": "A1",
+    "estimatedMinutesIllustrative": 10
+  },
+  "milestones": [
+    {
+      "id": "MS01",
+      "orderIndex": 0,
+      "titleDe": "In der Bäckerei",
+      "titleEn": "At the bakery",
+      "titleVi": "Tại tiệm bánh",
+      "activities": [
+        {
+          "id": "MS01-A01",
+          "orderIndex": 0,
+          "role": "CONTEXT",
+          "contentRefs": [
+            "MS01-T01"
+          ]
+        },
+        {
+          "id": "MS01-A03",
+          "orderIndex": 1,
+          "role": "VOCABULARY",
+          "contentRefs": [
+            "MS01-T02"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "MS02",
+      "orderIndex": 1,
+      "titleDe": "Freunde treffen",
+      "titleEn": "Meeting friends",
+      "titleVi": "Gặp bạn bè",
+      "activities": [
+        {
+          "id": "MS02-A01",
+          "orderIndex": 0,
+          "role": "CONTEXT",
+          "contentRefs": [
+            "MS02-T01"
+          ]
+        },
+        {
+          "id": "MS02-A03",
+          "orderIndex": 1,
+          "role": "VOCABULARY",
+          "contentRefs": [
+            "MS02-T02"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "MS03",
+      "orderIndex": 2,
+      "titleDe": "Sich verabschieden",
+      "titleEn": "Saying goodbye",
+      "titleVi": "Chào tạm biệt",
+      "activities": [
+        {
+          "id": "MS03-A01",
+          "orderIndex": 0,
+          "role": "CONTEXT",
+          "contentRefs": [
+            "MS03-T01"
+          ]
+        },
+        {
+          "id": "MS03-A03",
+          "orderIndex": 1,
+          "role": "VOCABULARY",
+          "contentRefs": [
+            "MS03-T02"
+          ]
+        }
+      ]
+    }
+  ],
+  "contentInventory": [
+    {
+      "id": "MS01-T01",
+      "type": "TEXT",
+      "purpose": "CONTEXT_TRANSCRIPT",
+      "contextVi": "08:00 — Khách bước vào tiệm bánh và chào người bán hàng.",
+      "dialogue": [
+        {
+          "speaker": "Verkäuferin",
+          "de": "Guten Morgen!",
+          "en": "Good morning!",
+          "vi": "Chào buổi sáng!"
+        },
+        {
+          "speaker": "Kunde",
+          "de": "Guten Morgen!",
+          "en": "Good morning!",
+          "vi": "Chào buổi sáng!"
+        }
+      ]
+    },
+    {
+      "id": "MS01-T02",
+      "type": "TEXT",
+      "purpose": "VOCABULARY",
+      "entries": [
+        {
+          "de": "Guten Morgen!",
+          "en": "Good morning!",
+          "vi": "Chào buổi sáng!"
+        },
+        {
+          "de": "Guten Tag!",
+          "en": "Good day!",
+          "vi": "Xin chào ban ngày!"
+        },
+        {
+          "de": "Guten Abend!",
+          "en": "Good evening!",
+          "vi": "Chào buổi tối!"
+        }
+      ]
+    },
+    {
+      "id": "MS02-T01",
+      "type": "TEXT",
+      "purpose": "CONTEXT_TRANSCRIPT",
+      "contextVi": "Anna và Ben gặp nhau trên đường. Sau cuộc trò chuyện, họ chia tay.",
+      "dialogue": [
+        {
+          "speaker": "Anna",
+          "de": "Hallo!",
+          "en": "Hello!",
+          "vi": "Xin chào!"
+        },
+        {
+          "speaker": "Ben",
+          "de": "Hallo!",
+          "en": "Hello!",
+          "vi": "Xin chào!"
+        },
+        {
+          "speaker": "Anna",
+          "de": "Tschüss!",
+          "en": "Bye!",
+          "vi": "Tạm biệt! (thân mật)"
+        },
+        {
+          "speaker": "Ben",
+          "de": "Tschüss!",
+          "en": "Bye!",
+          "vi": "Tạm biệt! (thân mật)"
+        }
+      ]
+    },
+    {
+      "id": "MS02-T02",
+      "type": "TEXT",
+      "purpose": "VOCABULARY",
+      "entries": [
+        {
+          "de": "Hallo!",
+          "en": "Hello!",
+          "vi": "Xin chào!"
+        },
+        {
+          "de": "Tschüss!",
+          "en": "Bye!",
+          "vi": "Tạm biệt! (thân mật)"
+        }
+      ]
+    },
+    {
+      "id": "MS03-T01",
+      "type": "TEXT",
+      "purpose": "CONTEXT_TRANSCRIPT",
+      "contextVi": "Khách rời cửa hàng; sau đó, ở nhà trước khi ngủ, Anna chúc Ben ngủ ngon.",
+      "dialogue": [
+        {
+          "speaker": "Kunde",
+          "de": "Auf Wiedersehen!",
+          "en": "Goodbye!",
+          "vi": "Tạm biệt! (lịch sự)"
+        },
+        {
+          "speaker": "Verkäuferin",
+          "de": "Auf Wiedersehen!",
+          "en": "Goodbye!",
+          "vi": "Tạm biệt! (lịch sự)"
+        },
+        {
+          "speaker": "Anna",
+          "de": "Gute Nacht!",
+          "en": "Good night!",
+          "vi": "Chúc ngủ ngon!"
+        },
+        {
+          "speaker": "Ben",
+          "de": "Gute Nacht!",
+          "en": "Good night!",
+          "vi": "Chúc ngủ ngon!"
+        }
+      ]
+    },
+    {
+      "id": "MS03-T02",
+      "type": "TEXT",
+      "purpose": "VOCABULARY",
+      "entries": [
+        {
+          "de": "Auf Wiedersehen!",
+          "en": "Goodbye!",
+          "vi": "Tạm biệt! (lịch sự)"
+        },
+        {
+          "de": "Gute Nacht!",
+          "en": "Good night!",
+          "vi": "Chúc ngủ ngon!"
+        }
+      ]
+    }
+  ],
+  "validationCases": [
+    {
+      "id": "S1-REUSE",
+      "description": "In a separate test, two compatible CONTEXT activities in the same lesson reference MS01-T01; source item remains unique."
+    },
+    {
+      "id": "S1-INCOMPLETE",
+      "description": "In a separate draft, a SHADOWING activity lacks mandatory audio and transcript; structural save allowed with no invalid refs; publication rejected."
+    }
+  ]
+}

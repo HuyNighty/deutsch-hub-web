@@ -5,10 +5,13 @@ import useLessonDetail from "./hooks/useLessonDetail";
 
 import LessonHeader from "./components/LessonHeader/LessonHeader";
 import LessonItemRenderer from "./components/LessonItemRenderer/LessonItemRenderer";
+import StructuredLesson from "./components/StructuredLesson/StructuredLesson";
 import LessonNavigation from "./components/LessonNavigation/LessonNavigation";
 import CompleteLessonButton from "../lesson-complete/components/CompleteLessonButton";
 
 import ResourceState from "@/shared/ui/state/ResourceState";
+import { Button } from "@/shared/ui/components/button";
+import { UNAVAILABLE_LESSON_CONTENT } from "./services/lesson-content";
 
 import styles from "./LessonDetail.module.scss";
 
@@ -17,10 +20,22 @@ const cx = classNames.bind(styles);
 function LessonDetail() {
   const { courseId, lessonId } = useParams();
 
-  const { lesson, loading, error, refetch } = useLessonDetail(
+  const { lesson, milestones, loading, error, refetch } = useLessonDetail(
     courseId,
     lessonId,
   );
+
+  if (error?.code === UNAVAILABLE_LESSON_CONTENT) {
+    return (
+      <main className={cx("page")} lang="vi">
+        <section className={cx("content")} aria-labelledby="lesson-unavailable">
+          <h1 id="lesson-unavailable">Nội dung bài học hiện không khả dụng</h1>
+          <p>Nội dung này chưa thể hiển thị. Bạn có thể tải lại bài học để thử lại.</p>
+          <div><Button variant="outline" onClick={() => refetch()}>Tải lại bài học</Button></div>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <ResourceState
@@ -35,19 +50,25 @@ function LessonDetail() {
           <LessonHeader lesson={lesson} />
 
           <section className={cx("content")}>
-            <LessonItemRenderer
-              courseId={courseId}
-              lessonId={lesson.id}
-              items={lesson.items}
-            />
+            {milestones ? (
+              <StructuredLesson key={`${courseId}:${lessonId}`} milestones={milestones} />
+            ) : (
+              <LessonItemRenderer
+                courseId={courseId}
+                lessonId={lesson.id}
+                items={lesson.items}
+              />
+            )}
           </section>
 
           <section className={cx("actions")}>
-            <CompleteLessonButton
-              key={`${courseId}:${lessonId}`}
-              courseId={courseId}
-              lesson={lesson}
-            />
+            {!milestones && (
+              <CompleteLessonButton
+                key={`${courseId}:${lessonId}`}
+                courseId={courseId}
+                lesson={lesson}
+              />
+            )}
 
             <LessonNavigation
               courseId={courseId}
