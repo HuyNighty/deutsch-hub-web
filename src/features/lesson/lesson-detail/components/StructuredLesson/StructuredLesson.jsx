@@ -1,5 +1,8 @@
 import { useId, useRef, useState } from "react";
 import { Button } from "@/shared/ui/components/button";
+import useStructuredLearningState from "../../hooks/useStructuredLearningState";
+import { ActivityCredit, LearningStatePanel } from "./LearningStatePanel";
+import VocabularyRecall from "./VocabularyRecall";
 import styles from "./StructuredLesson.module.scss";
 
 const roleLabels = { CONTEXT: "Hội thoại", VOCABULARY: "Từ vựng" };
@@ -46,35 +49,54 @@ function Vocabulary({ text, english, vietnamese }) {
   );
 }
 
-export default function StructuredLesson({ milestones }) {
-  const [selection, setSelection] = useState(null);
+export default function StructuredLesson({ detail }) {
+  const learning = useStructuredLearningState(detail);
+  const initialMilestone = detail.milestones[0];
+  const [selection, setSelection] = useState(() => ({
+    activityId: initialMilestone.activities[0].id,
+    milestoneId: initialMilestone.id,
+    awaitResume: detail.fingerprintStatus === "valid",
+  }));
   const [english, setEnglish] = useState(true);
   const [vietnamese, setVietnamese] = useState(true);
+  const [recall, setRecall] = useState(false);
   const milestoneTitleId = useId();
   const activityPanelId = useId();
   const activityHeading = useRef(null);
-  const milestone = milestones.find(({ id }) => id === selection?.milestoneId) ?? milestones[0];
-  const activity = milestone.activities.find(({ id }) => id === selection?.activityId) ?? milestone.activities[0];
-  // Keep valid IDs on a canonical refresh and forget IDs removed from the current lesson.
-  if (selection && (selection.milestoneId !== milestone.id || selection.activityId !== activity.id)) {
-    setSelection({ milestoneId: milestone.id, activityId: activity.id });
+  const milestones = learning.state?.lessonCoverage.eligibleActivities > 0
+    ? detail.milestones.map((entry) => ({
+      ...entry, activities: entry.activities.filter((activity) => activity.contentFingerprint),
+    })).filter((entry) => entry.activities.length > 0)
+    : detail.milestones;
+  const activities = milestones.flatMap((milestone) => milestone.activities.map((activity) => ({ milestone, activity })));
+  const selected = activities.find(({ activity }) => activity.id === selection.activityId);
+  const resume = activities.find(({ activity }) => activity.id === learning.state?.resumeActivityId);
+  const shouldResume = selection.awaitResume && !!learning.state;
+  const fallback = resume ?? activities.find(({ milestone }) => milestone.id === selection.milestoneId) ?? activities[0];
+  const current = shouldResume ? resume ?? selected ?? fallback : selected ?? fallback;
+  const { milestone, activity } = current;
+  if (shouldResume || selection.activityId !== activity.id || selection.milestoneId !== milestone.id) {
+    setSelection({ milestoneId: milestone.id, activityId: activity.id,
+      awaitResume: selection.awaitResume && !learning.state });
   }
 
-  const activities = milestones.flatMap((entry) => entry.activities.map(({ id }) => ({
-    milestoneId: entry.id, activityId: id,
-  })));
-  const index = activities.findIndex(({ activityId }) => activityId === activity.id);
+  const index = activities.indexOf(current);
   const previous = activities[index - 1];
   const next = activities[index + 1];
 
-  function step(target) {
+  function select(target, { focus = false, save = true } = {}) {
     if (!target) return;
-    setSelection(target);
-    activityHeading.current?.focus();
+    setSelection({ milestoneId: target.milestone.id, activityId: target.activity.id, awaitResume: false });
+    if (focus) activityHeading.current?.focus();
+    if (save && target.activity.id !== activity.id) learning.savePosition(target.activity);
   }
 
   return (
     <div className={styles.lesson}>
+      <LearningStatePanel learning={learning} fingerprintStatus={detail.fingerprintStatus}
+        activities={activities} current={current}
+        onResume={(target) => select(target, { focus: true, save: false })}
+        onRecommended={(target) => select(target, { focus: true })} />
       <nav className={styles.situations} aria-label="Tình huống">
         <p className={styles.label} aria-hidden="true">Tình huống</p>
         <ol className={styles.choices}>
@@ -84,7 +106,7 @@ export default function StructuredLesson({ milestones }) {
                 aria-current={entry.id === milestone.id ? "true" : undefined}
                 aria-controls={activityPanelId}
                 onClick={() => {
-                  if (entry.id !== milestone.id) setSelection({ milestoneId: entry.id, activityId: entry.activities[0].id });
+                  if (entry.id !== milestone.id) select({ milestone: entry, activity: entry.activities[0] });
                 }}>
                 {entry.id === milestone.id && <span aria-hidden="true">✓</span>}
                 {entry.title}
@@ -104,7 +126,7 @@ export default function StructuredLesson({ milestones }) {
                   <Button size="sm" variant={entry.id === activity.id ? "primary" : "outline"}
                     aria-current={entry.id === activity.id ? "step" : undefined}
                     aria-controls={activityPanelId}
-                    onClick={() => setSelection({ milestoneId: milestone.id, activityId: entry.id })}>
+                    onClick={() => select({ milestone, activity: entry })}>
                     {entry.id === activity.id && <span aria-hidden="true">✓</span>}
                     {roleLabels[entry.role]}
                     {milestone.activities.filter(({ role }) => role === entry.role).length > 1 && ` ${position + 1}`}
@@ -123,8 +145,18 @@ export default function StructuredLesson({ milestones }) {
             aria-pressed={vietnamese} onClick={() => setVietnamese((value) => !value)}>Tiếng Việt</Button>
         </fieldset>
 
+        {activity.role === "VOCABULARY" && (
+          <div className={styles.inlineControls}>
+            <Button size="sm" variant="outline" aria-pressed={recall} onClick={() => setRecall((value) => !value)}>
+              Luyện nhớ từ vựng
+            </Button>
+          </div>
+        )}
         <div id={activityPanelId} className={styles.activity}>
-          {activity.content.map(({ id, title, text }) => (
+          {activity.role === "VOCABULARY" && recall ? (
+            <VocabularyRecall key={activity.id + ":" + (activity.contentFingerprint ?? JSON.stringify(activity.content))}
+              resources={activity.content} english={english} vietnamese={vietnamese} />
+          ) : activity.content.map(({ id, title, text }) => (
             <article key={id} className={styles.resource}>
               <h3>{title}</h3>
               {activity.role === "CONTEXT"
@@ -134,11 +166,12 @@ export default function StructuredLesson({ milestones }) {
           ))}
         </div>
 
+        <ActivityCredit learning={learning} current={current} />
         <nav className={styles.steps} aria-label="Điều hướng hoạt động">
-          <Button variant="outline" disabled={!previous} onClick={() => step(previous)}>
+          <Button variant="outline" disabled={!previous} onClick={() => select(previous, { focus: true })}>
             <span aria-hidden="true">←</span> Hoạt động trước
           </Button>
-          <Button disabled={!next} onClick={() => step(next)}>
+          <Button disabled={!next} onClick={() => select(next, { focus: true })}>
             Tiếp tục <span aria-hidden="true">→</span>
           </Button>
         </nav>

@@ -7,6 +7,7 @@ import { learningJourneyKey } from "@/features/assessment/attempt/hooks/useLearn
 import { learningDirectionKey } from "@/features/my-learning/guidance/hooks/useLearningDirection";
 import { nextActivityKey } from "@/features/my-learning/guidance/hooks/useNextActivity";
 import { getLessonDetail } from "../../lesson-detail/services/lesson-detail.service";
+import { learnerLessonKey } from "../../lesson-detail/services/learner-lesson-query";
 import { completeLesson } from "../services/lesson-complete.service";
 
 const uncertainMessage = "Chưa thể xác nhận bài học đã hoàn thành. Yêu cầu có thể đã được ghi nhận. Vui lòng kiểm tra trạng thái hoàn thành.";
@@ -22,7 +23,7 @@ function failureMessage(error) {
 
 function useCompleteLesson(courseId, lessonId, onCompleted) {
   const queryClient = useQueryClient();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   const generation = getSessionGeneration();
   const mounted = useRef(false);
   const location = useRef(null);
@@ -93,7 +94,8 @@ function useCompleteLesson(courseId, lessonId, onCompleted) {
         update(attempt, "uncertain", new ApiError({ message: uncertainMessage }));
         return;
       }
-      const lessonKey = ["courses", attempt.courseId, "lessons", attempt.lessonId];
+      const lessonKey = learnerLessonKey(attempt.accountSubject, attempt.generation,
+        attempt.courseId, attempt.lessonId, "detail");
       const filters = [
         { queryKey: lessonKey, exact: true },
         { queryKey: ["courses", attempt.courseId], exact: true },
@@ -125,7 +127,8 @@ function useCompleteLesson(courseId, lessonId, onCompleted) {
     const previous = operation.current;
     if (checkOnly ? !previous || !owns(previous) || previous.phase !== "uncertain"
       : previous && owns(previous) && previous.phase !== "failed") return;
-    const attempt = { courseId, lessonId, generation, checkOnly, studyMinutes, controller: new AbortController() };
+    const attempt = { courseId, lessonId, generation, accountSubject: user?.id,
+      checkOnly, studyMinutes, controller: new AbortController() };
     operation.current = attempt; // Lock synchronously before React renders pending UI.
     update(attempt, checkOnly ? "checking" : "submitting");
     mutation.mutate(attempt); // No rejecting promise escapes a production click handler.

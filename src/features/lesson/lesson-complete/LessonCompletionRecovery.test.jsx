@@ -9,11 +9,13 @@ import { deferred, fail, ok, setHttpHandler } from "@/test/http";
 import { COURSE_ID, seedCourseState, expectCourseState } from "@/test/course-state-fixtures";
 import { getSessionGeneration } from "@/shared/auth/auth-session";
 import LessonDetail from "../lesson-detail";
+import { learnerLessonKey } from "../lesson-detail/services/learner-lesson-query";
 import CompleteLessonButton from "./components/CompleteLessonButton";
 import useCompleteLesson from "./hooks/useCompleteLesson";
 
 const lessonId = "lesson-one";
-const lessonKey = ["courses", COURSE_ID, "lessons", lessonId];
+const scopedLessonKey = (app, id = lessonId) => learnerLessonKey(app.auth.current.user?.id,
+  getSessionGeneration(), COURSE_ID, id, "detail");
 const lessonPath = (id = lessonId, courseId = COURSE_ID) => `/my-learning/courses/${courseId}/lessons/${id}`;
 const lessonUrl = `/me/courses/${COURSE_ID}/lessons/${lessonId}`;
 const completeUrl = `${lessonUrl}/complete`;
@@ -105,20 +107,20 @@ describe("Learner lesson completion recovery", () => {
     const app = setup({ complete: (config) => { persisted = true; return ok(config, { completedLessons: 1 }); },
       load: (config) => ok(config, lesson(persisted && config.url === lessonUrl, config.url.split("/").at(-1))) });
     await screen.findByRole("heading", { name: "Greetings" });
-    const original = app.client.getQueryData(lessonKey);
+    const original = app.client.getQueryData(scopedLessonKey(app));
     const unrelated = lesson(false, "other");
-    app.client.setQueryData(["courses", COURSE_ID, "lessons", "other"], unrelated);
+    app.client.setQueryData(scopedLessonKey(app, "other"), unrelated);
     app.client.setQueryData(["courses", COURSE_ID], { id: COURSE_ID });
     await clickComplete(app);
     expect(await screen.findByText("Đã hoàn thành bài học")).toBeVisible();
     expectContentAndNavigation();
     expectCourseState(app.cache, true);
-    expect(app.client.getQueryData(lessonKey)).toEqual({ ...original, completed: true });
-    expect(app.client.getQueryData(lessonKey).items).toBe(original.items);
-    expect(app.client.getQueryState(lessonKey).isInvalidated).toBe(true);
+    expect(app.client.getQueryData(scopedLessonKey(app))).toEqual({ ...original, completed: true });
+    expect(app.client.getQueryData(scopedLessonKey(app)).items).toBe(original.items);
+    expect(app.client.getQueryState(scopedLessonKey(app)).isInvalidated).toBe(true);
     expect(app.client.getQueryState(["courses", COURSE_ID]).isInvalidated).toBe(true);
-    expect(app.client.getQueryData(["courses", COURSE_ID, "lessons", "other"])).toBe(unrelated);
-    expect(app.client.getQueryState(["courses", COURSE_ID, "lessons", "other"]).isInvalidated).toBe(false);
+    expect(app.client.getQueryData(scopedLessonKey(app, "other"))).toBe(unrelated);
+    expect(app.client.getQueryState(scopedLessonKey(app, "other")).isInvalidated).toBe(false);
     expect(requests(app.http)).toEqual([["get", lessonUrl], ["post", completeUrl]]);
     expect(app.router.state.location.pathname).toBe(lessonPath());
     await app.user.click(screen.getByRole("button", { name: "Bài học tiếp theo" }));
@@ -176,7 +178,7 @@ describe("Learner lesson completion recovery", () => {
     await screen.findByText("Đã hoàn thành bài học");
     expectContentAndNavigation();
     expectCourseState(app.cache, true);
-    expect(app.client.getQueryData(lessonKey).completed).toBe(true);
+    expect(app.client.getQueryData(scopedLessonKey(app)).completed).toBe(true);
     expect(app.router.state.location.pathname).toBe(lessonPath());
     expect(requests(app.http)).toEqual([["get", lessonUrl], ["post", completeUrl], ["get", lessonUrl]]);
   });
@@ -185,7 +187,7 @@ describe("Learner lesson completion recovery", () => {
     const app = setup({ complete: (config) => refuse(config), read: (config) => ok(config, lesson(false)) });
     await clickComplete(app);
     await expectUncertain(app);
-    expect(app.client.getQueryData(lessonKey).completed).toBe(false);
+    expect(app.client.getQueryData(scopedLessonKey(app)).completed).toBe(false);
     expectCourseState(app.cache);
     expect(requests(app.http)).toEqual([["get", lessonUrl], ["post", completeUrl], ["get", lessonUrl]]);
   });
@@ -217,8 +219,8 @@ describe("Learner lesson completion recovery", () => {
     await clickComplete(app);
     await expectUncertain(app);
     expectContentAndNavigation();
-    expect(app.client.getQueryData(lessonKey).completed).toBe(false);
-    expect(app.client.getQueryState(lessonKey).isInvalidated).toBe(false);
+    expect(app.client.getQueryData(scopedLessonKey(app)).completed).toBe(false);
+    expect(app.client.getQueryState(scopedLessonKey(app)).isInvalidated).toBe(false);
     expectCourseState(app.cache);
     await app.user.click(screen.getByRole("button", { name: "Hoàn thành bài học" }));
     expect(requests(app.http)).toEqual([["get", lessonUrl], ["post", completeUrl], ["get", lessonUrl]]);
@@ -227,11 +229,11 @@ describe("Learner lesson completion recovery", () => {
   it("does not accept a stale positive query snapshot as recovery evidence", async () => {
     const app = setup({ standalone: true, complete: (config) => unknown(config), read: (config) => ok(config, lesson(false)) });
     const stale = lesson(true);
-    app.client.setQueryData(lessonKey, stale);
+    app.client.setQueryData(scopedLessonKey(app), stale);
     await clickComplete(app);
     await expectUncertain(app);
-    expect(app.client.getQueryData(lessonKey)).toBe(stale);
-    expect(app.client.getQueryState(lessonKey).isInvalidated).toBe(false);
+    expect(app.client.getQueryData(scopedLessonKey(app))).toBe(stale);
+    expect(app.client.getQueryState(scopedLessonKey(app)).isInvalidated).toBe(false);
     expect(app.onCompleted).not.toHaveBeenCalled();
     expect(requests(app.http)).toEqual([["post", completeUrl], ["get", lessonUrl]]);
   });
@@ -242,7 +244,7 @@ describe("Learner lesson completion recovery", () => {
       read: (config) => ok(config, lesson(false)) });
     await clickComplete(app);
     await started.promise;
-    act(() => app.client.setQueryData(lessonKey, lesson(true)));
+    act(() => app.client.setQueryData(scopedLessonKey(app), lesson(true)));
     expect(screen.queryByText("Đã hoàn thành bài học")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Đang ghi nhận hoàn thành…" })).toBeDisabled();
     await act(async () => response.resolve());
@@ -267,7 +269,7 @@ describe("Learner lesson completion recovery", () => {
     expect(reads).toBe(2);
     await act(async () => response.resolve());
     await screen.findByText("Đã hoàn thành bài học");
-    expect(app.client.getQueryData(lessonKey).completed).toBe(true);
+    expect(app.client.getQueryData(scopedLessonKey(app)).completed).toBe(true);
     expectCourseState(app.cache, true);
     expect(requests(app.http)).toEqual([["get", lessonUrl], ["post", completeUrl], ["get", lessonUrl], ["get", lessonUrl]]);
   });
@@ -286,7 +288,7 @@ describe("Learner lesson completion recovery", () => {
       expect(screen.getByRole("button", { name: "Hoàn thành bài học" })).toBeEnabled();
       expect(screen.queryByRole("button", { name: "Kiểm tra trạng thái hoàn thành" })).not.toBeInTheDocument();
       expect(screen.queryByText("Đã hoàn thành bài học")).not.toBeInTheDocument();
-      expect(app.client.getQueryData(lessonKey).completed).toBe(false);
+      expect(app.client.getQueryData(scopedLessonKey(app)).completed).toBe(false);
       expectCourseState(app.cache);
       expect(requests(app.http)).toEqual([["get", lessonUrl], ["post", completeUrl]]);
       await act(async () => {});
@@ -307,12 +309,12 @@ describe("Learner lesson completion recovery", () => {
     } });
     await screen.findByRole("heading", { name: "Greetings" });
     let oldRead;
-    act(() => { oldRead = app.client.refetchQueries({ queryKey: lessonKey, exact: true }); });
+    act(() => { oldRead = app.client.refetchQueries({ queryKey: scopedLessonKey(app), exact: true }); });
     await started.promise;
     await clickComplete(app);
     await screen.findByText("Đã hoàn thành bài học");
     await act(async () => { response.resolve(); await oldRead; });
-    expect(app.client.getQueryData(lessonKey).completed).toBe(true);
+    expect(app.client.getQueryData(scopedLessonKey(app)).completed).toBe(true);
     expect(screen.getByText("Đã hoàn thành bài học")).toBeVisible();
     expectContentAndNavigation();
     expectCourseState(app.cache, true);
@@ -331,11 +333,11 @@ describe("Learner lesson completion recovery", () => {
       else app.auth.current.setSession(loginResult(boundary === "same-user replacement" ? "learner-a" : "learner-b"));
     });
     const newer = { ...lesson(false), sentinel: "new learner" };
-    app.client.setQueryData(lessonKey, newer);
+    app.client.setQueryData(scopedLessonKey(app), newer);
     const invalidate = vi.spyOn(app.client, "invalidateQueries");
     await act(async () => response.resolve());
-    expect(app.client.getQueryData(lessonKey)).toBe(newer);
-    expect(app.client.getQueryState(lessonKey).isInvalidated).toBe(false);
+    expect(app.client.getQueryData(scopedLessonKey(app))).toBe(newer);
+    expect(app.client.getQueryState(scopedLessonKey(app)).isInvalidated).toBe(false);
     expect(app.onCompleted).not.toHaveBeenCalled();
     expect(invalidate).not.toHaveBeenCalled();
     expect(screen.queryByText("Đã hoàn thành bài học")).not.toBeInTheDocument();
@@ -356,11 +358,11 @@ describe("Learner lesson completion recovery", () => {
       else app.auth.current.setSession(loginResult(boundary === "same-user replacement" ? "learner-a" : "learner-b"));
     });
     const newer = { ...lesson(false), sentinel: "new session" };
-    app.client.setQueryData(lessonKey, newer);
+    app.client.setQueryData(scopedLessonKey(app), newer);
     const invalidate = vi.spyOn(app.client, "invalidateQueries");
     await act(async () => response.resolve());
-    expect(app.client.getQueryData(lessonKey)).toBe(newer);
-    expect(app.client.getQueryState(lessonKey).isInvalidated).toBe(false);
+    expect(app.client.getQueryData(scopedLessonKey(app))).toBe(newer);
+    expect(app.client.getQueryState(scopedLessonKey(app)).isInvalidated).toBe(false);
     expect(app.onCompleted).not.toHaveBeenCalled();
     expect(invalidate).not.toHaveBeenCalled();
     expect(screen.queryByText("Đã hoàn thành bài học")).not.toBeInTheDocument();
@@ -394,10 +396,10 @@ describe("Learner lesson completion recovery", () => {
       await started.promise;
       await act(async () => app.auth.current.setSession(loginResult()));
       const newer = lesson(false);
-      app.client.setQueryData(lessonKey, newer);
+      app.client.setQueryData(scopedLessonKey(app), newer);
       const invalidate = vi.spyOn(app.client, "invalidateQueries");
       await act(async () => response.resolve());
-      expect(app.client.getQueryData(lessonKey)).toBe(newer);
+      expect(app.client.getQueryData(scopedLessonKey(app))).toBe(newer);
       expect(invalidate).not.toHaveBeenCalled();
       expect(requests(app.http)).toEqual([["post", completeUrl], ["get", lessonUrl], ["get", lessonUrl]]);
     }
@@ -421,8 +423,8 @@ describe("Learner lesson completion recovery", () => {
     const invalidate = vi.spyOn(app.client, "invalidateQueries");
     await act(async () => response.resolve());
     expect(app.router.state.location.pathname).toBe(destination);
-    expect(app.client.getQueryData(lessonKey).completed).toBe(false);
-    expect(app.client.getQueryState(lessonKey).isInvalidated).toBe(false);
+    expect(app.client.getQueryData(scopedLessonKey(app)).completed).toBe(false);
+    expect(app.client.getQueryState(scopedLessonKey(app)).isInvalidated).toBe(false);
     expect(invalidate).not.toHaveBeenCalled();
     expect(screen.queryByText("Đã hoàn thành bài học")).not.toBeInTheDocument();
     expectCourseState(app.cache);
@@ -444,8 +446,8 @@ describe("Learner lesson completion recovery", () => {
     const invalidate = vi.spyOn(app.client, "invalidateQueries");
     await act(async () => response.resolve());
     expect(app.router.state.location.pathname).toBe(destination);
-    expect(app.client.getQueryData(lessonKey).completed).toBe(false);
-    expect(app.client.getQueryState(lessonKey).isInvalidated).toBe(false);
+    expect(app.client.getQueryData(scopedLessonKey(app)).completed).toBe(false);
+    expect(app.client.getQueryState(scopedLessonKey(app)).isInvalidated).toBe(false);
     expect(invalidate).not.toHaveBeenCalled();
     expect(screen.queryByText("Đã hoàn thành bài học")).not.toBeInTheDocument();
     expectCourseState(app.cache);

@@ -1,4 +1,5 @@
 import { ApiError } from "@/shared/api/api-error";
+import { isContentFingerprint } from "./learning-state.service";
 
 export const UNAVAILABLE_LESSON_CONTENT = "UNAVAILABLE_LESSON_CONTENT";
 
@@ -103,7 +104,22 @@ function resolveStructuredLesson(lesson) {
 export function selectLessonContent(lesson, requestedLessonId) {
   requireContent(isObject(lesson) && lesson.id === requestedLessonId);
   if (lesson.structureMode === "C_LITE") {
-    return { lesson, milestones: resolveStructuredLesson(lesson) };
+    const milestones = resolveStructuredLesson(lesson);
+    if (!Object.hasOwn(lesson, "activityFingerprints")) {
+      return { lesson, milestones, fingerprintStatus: "absent" };
+    }
+    const fingerprints = lesson.activityFingerprints;
+    const activityIds = new Set(milestones.flatMap(({ activities }) => activities.map(({ id }) => id)));
+    if (!isObject(fingerprints) || !Object.entries(fingerprints).every(([id, value]) =>
+      activityIds.has(id) && isContentFingerprint(value))) {
+      return { lesson, milestones, fingerprintStatus: "invalid" };
+    }
+    for (const milestone of milestones) {
+      for (const activity of milestone.activities) {
+        activity.contentFingerprint = Object.hasOwn(fingerprints, activity.id) ? fingerprints[activity.id] : null;
+      }
+    }
+    return { lesson, milestones, fingerprintStatus: "valid" };
   }
 
   // Legacy responses can omit the new fields. Never pass structured text to the flat renderer.

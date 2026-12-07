@@ -20,10 +20,9 @@ const cx = classNames.bind(styles);
 function LessonDetail() {
   const { courseId, lessonId } = useParams();
 
-  const { lesson, milestones, loading, error, refetch } = useLessonDetail(
-    courseId,
-    lessonId,
-  );
+  const detail = useLessonDetail(courseId, lessonId);
+  const { lesson, milestones, loading, error, refetch, scope } = detail;
+  const scopeKey = JSON.stringify(scope.key);
 
   if (error?.code === UNAVAILABLE_LESSON_CONTENT) {
     return (
@@ -51,7 +50,7 @@ function LessonDetail() {
 
           <section className={cx("content")}>
             {milestones ? (
-              <StructuredLesson key={`${courseId}:${lessonId}`} milestones={milestones} />
+              <StructuredLesson key={scopeKey} detail={detail} />
             ) : (
               <LessonItemRenderer
                 courseId={courseId}
@@ -64,7 +63,7 @@ function LessonDetail() {
           <section className={cx("actions")}>
             {!milestones && (
               <CompleteLessonButton
-                key={`${courseId}:${lessonId}`}
+                key={scopeKey}
                 courseId={courseId}
                 lesson={lesson}
               />

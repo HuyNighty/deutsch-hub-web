@@ -2,14 +2,17 @@ import { act, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountSession, seedSession } from "@/test/session-fixtures";
+import { getSessionGeneration } from "@/shared/auth/auth-session";
 import { deferred, fail, ok, setHttpHandler } from "@/test/http";
 import LessonDetail from "./index";
 import { selectLessonContent } from "./services/lesson-content";
+import { learnerLessonKey } from "./services/learner-lesson-query";
 import { courseId, fixture, lessonId, nextLessonId, structuredLesson, uuid } from "./test/structured-lesson-fixture";
 
 const route = "/my-learning/courses/:courseId/lessons/:lessonId";
 const path = (id = lessonId) => `/my-learning/courses/${courseId}/lessons/${id}`;
 const url = (id = lessonId) => `/me/courses/${courseId}/lessons/${id}`;
+const detailKey = () => learnerLessonKey("learner-a", getSessionGeneration(), courseId, lessonId, "detail");
 const button = (name) => screen.getByRole("button", { name, exact: true });
 const situations = () => screen.getByRole("navigation", { name: "Tình huống" });
 const activities = () => screen.getByRole("navigation", { name: "Hoạt động" });
@@ -144,7 +147,7 @@ describe("published C-Lite lesson detail", () => {
     await user.click(button("Tiếng Anh"));
 
     const refresh = async () => {
-      await act(async () => { await client.invalidateQueries({ queryKey: ["courses", courseId, "lessons", lessonId] }); });
+      await act(async () => { await client.invalidateQueries({ queryKey: detailKey() }); });
     };
     current = structuredClone(current);
     current.milestones[1].title = "Renamed situation";
@@ -218,7 +221,7 @@ describe("closed failure and legacy compatibility", () => {
     await screen.findByRole("heading", { name: valid.milestones[0].title });
     current = structuredClone(valid);
     current.milestones[0].activities[0].contentRefs = [uuid(99)];
-    await act(async () => { await client.invalidateQueries({ queryKey: ["courses", courseId, "lessons", lessonId] }); });
+    await act(async () => { await client.invalidateQueries({ queryKey: detailKey() }); });
     expect(await screen.findByRole("heading", { name: unavailable, level: 1 })).toBeVisible();
     expect(screen.queryByRole("article")).not.toBeInTheDocument();
     expect(screen.queryByText(/Generated fallback/)).not.toBeInTheDocument();
