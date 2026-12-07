@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { isCurrentSession } from "@/shared/auth/auth-session";
+import { decodeJwtPayload } from "@/shared/auth/jwt";
+import { getAccessToken } from "@/shared/auth/token";
 import { learnerLessonKey } from "../services/learner-lesson-query";
 import {
   confirmLearningActivity, getLearningState, matchesLearningContent, saveLearningPosition,
@@ -9,6 +11,7 @@ import {
 const ambiguous = (error) => error.status == null || error.status === 408 || error.status >= 500;
 const lostAccess = (error) => error?.status === 403 || error?.status === 410
   || [5012, 6005, 8005, 8009].includes(error?.code);
+const changedContent = (error) => [6014, 6015, 6017].includes(error.code);
 
 export default function useStructuredLearningState(detail) {
   const { scope, milestones, fingerprintStatus, isFetching: fetchingDetail, refetch: refetchDetail } = detail;
@@ -22,12 +25,13 @@ export default function useStructuredLearningState(detail) {
   const [pending, setPending] = useState(null);
   const [notice, setNotice] = useState(null);
   const canQuery = fingerprintStatus === "valid" && !!accountSubject;
+  const stateKey = learnerLessonKey(accountSubject, generation, courseId, lessonId, "learning-state");
   const mutationKey = [...scope.key, "learning-state-write"];
-  const transportPending = useIsMutating({ mutationKey, exact: true }) > 0;
+  const mutationPending = useIsMutating({ mutationKey, exact: true }) > 0;
   const {
-    data, error, isFetching: fetchingState, refetch: refetchState,
+    data, error, isFetching: fetchingState, isPaused: statePaused, refetch: refetchState,
   } = useQuery({
-    queryKey: learnerLessonKey(accountSubject, generation, courseId, lessonId, "learning-state"),
+    queryKey: stateKey,
     queryFn: () => getLearningState(courseId, lessonId, { _sessionGeneration: generation }),
     enabled: canQuery,
     retry: false,
@@ -38,7 +42,9 @@ export default function useStructuredLearningState(detail) {
     return () => { mounted.current = false; };
   }, []);
 
-  const inScope = useCallback(() => mounted.current && isCurrentSession(generation), [generation]);
+  const sameSession = useCallback(() => isCurrentSession(generation)
+    && decodeJwtPayload(getAccessToken())?.sub === accountSubject, [accountSubject, generation]);
+  const inScope = useCallback(() => mounted.current && sameSession(), [sameSession]);
   const refresh = useCallback((includeState = canQuery) => {
     if (!inScope()) return;
     if (refreshFlight.current) return refreshFlight.current;
@@ -54,7 +60,7 @@ export default function useStructuredLearningState(detail) {
   }, [canQuery, inScope, refetchDetail, refetchState]);
 
   const mismatch = canQuery && !!data && !matchesLearningContent(lessonId, milestones, data);
-  const loading = refreshing || fetchingDetail || (canQuery && (fetchingState || (!data && !error)));
+  const loading = refreshing || fetchingDetail || (canQuery && (fetchingState || statePaused || (!data && !error)));
   const state = canQuery && !loading && !error && !mismatch ? data : null;
 
   useEffect(() => {
@@ -77,10 +83,34 @@ export default function useStructuredLearningState(detail) {
       }
       return confirmLearningActivity(courseId, lessonId, attempt.id, attempt.fingerprint, config);
     },
+    onSettled: async (_result, failure) => {
+      if (!sameSession()) return;
+      const refreshContent = failure && (changedContent(failure) || lostAccess(failure) || failure.code === 6013);
+      if (failure && !refreshContent && failure.code !== 6016 && !ambiguous(failure)) return;
+
+      const queries = [{ queryKey: stateKey, exact: true }];
+      if (refreshContent) {
+        if (inScope()) reconciled.current = true;
+        queries.push({ queryKey: learnerLessonKey(accountSubject, generation, courseId, lessonId, "detail"), exact: true });
+      }
+
+      // Cancel pre-settlement reads, including an initial fetch without cached data.
+      await Promise.all(queries.map((query) => queryClient.cancelQueries(query)));
+      if (!sameSession()) return;
+      // The mutation stays pending during active readback. Inactive entries are only marked stale.
+      await Promise.all(queries.map((query) => queryClient.invalidateQueries({ ...query, refetchType: "active" })));
+    },
   });
 
   const canWrite = state?.canWrite === true;
-  const busy = !!pending || transportPending;
+  const busy = !!pending || mutationPending;
+
+  function canonicalReadback(readback) {
+    if (readback?.status === "success" && !readback.isInvalidated && readback.data?.lessonId === lessonId) {
+      return readback.data;
+    }
+    return null;
+  }
 
   async function submit(attempt) {
     if (!canWrite || !inScope() || operation.current || refreshFlight.current ||
@@ -92,22 +122,18 @@ export default function useStructuredLearningState(detail) {
     try {
       await mutateAsync(attempt);
       if (!inScope()) return;
-      const readback = await refetchState({ cancelRefetch: true });
-      if (inScope() && !readback.isSuccess) {
+      const readback = queryClient.getQueryState(stateKey);
+      if (readback?.fetchStatus !== "paused" && !canonicalReadback(readback)) {
         setNotice({ ...attempt, message: "Chưa thể kiểm tra thay đổi. Hãy tải lại trạng thái học." });
       }
     } catch (failure) {
       if (!inScope()) return;
-      if ([6014, 6015, 6017].includes(failure.code)) {
+      if (changedContent(failure)) {
         setNotice({ ...attempt, message: failure.code === 6017
           ? "Nội dung đã thay đổi. Hãy xem lại trước khi xác nhận."
           : "Hoạt động đã thay đổi hoặc không còn khả dụng." });
-        reconciled.current = true;
-        await refresh(true);
       } else if (ambiguous(failure) || failure.code === 6016) {
-        const readback = await refetchState({ cancelRefetch: true });
-        if (!inScope()) return;
-        const current = readback.isSuccess && readback.data?.lessonId === lessonId ? readback.data : null;
+        const current = canonicalReadback(queryClient.getQueryState(stateKey));
         const applied = attempt.kind === "position"
           ? current?.position.activityId === attempt.id
           : current?.milestones.some(({ activities }) => activities.some((activity) =>
@@ -120,10 +146,6 @@ export default function useStructuredLearningState(detail) {
         }
       } else {
         setNotice({ ...attempt, message: "Không thể lưu thay đổi. Hãy kiểm tra trạng thái học và thử lại." });
-        if (lostAccess(failure) || failure.code === 6013) {
-          reconciled.current = true;
-          await refresh(true);
-        }
       }
     } finally {
       if (operation.current === attempt) operation.current = null;

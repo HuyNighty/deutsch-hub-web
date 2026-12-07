@@ -1,4 +1,5 @@
 import { AxiosError } from "axios";
+import { onlineManager, QueryClient } from "@tanstack/react-query";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -96,7 +97,9 @@ function setup(options = {}) {
     throw new Error("Unexpected request " + config.method + " " + config.url);
   });
   setHttpHandler(http);
-  const app = mountSession([{ path: route, element: <LessonDetail /> }], { path: path(), strict: options.strict ?? true });
+  const app = mountSession([{ path: route, element: <LessonDetail /> }], {
+    path: path(), strict: options.strict ?? true, client: options.client,
+  });
   const writes = (kind) => calls.filter(({ method, suffix }) => method === "put" && (!kind || suffix.endsWith(kind)));
   const reads = (suffix) => calls.filter(({ method, suffix: target }) => method === "get" && target === suffix);
   function key(resource, id = lessonId) {
@@ -119,6 +122,187 @@ function countWrites(app, expected) {
   expect(app.writes().map(({ suffix, body }) => [suffix, body])).toEqual(expected);
   expect(app.calls.some(({ suffix }) => suffix === "/complete")).toBe(false);
 }
+
+describe("Learning State route re-entry", () => {
+  it.each([
+    ["FIX-AC01", "credit"],
+    ["FIX-AC02", "position"],
+  ])("%s reconciles a pending %s after A → B → A", async (_caseId, kind) => {
+    const writeStarted = deferred(), settleWrite = deferred();
+    const staleReadStarted = deferred(), finishStaleRead = deferred();
+    const next = detail({ id: nextLessonId, title: "Bài học khác" });
+    let readsA = 0;
+    const app = setup({
+      detailRead: (config, id, model) => ok(config, id === nextLessonId ? next : model.detail),
+      stateRead: (config, id, model) => {
+        if (id === nextLessonId) return ok(config, canonical(next));
+        if (++readsA !== 2) return ok(config, model.state);
+        const snapshot = model.state;
+        staleReadStarted.resolve();
+        return finishStaleRead.promise.then(() => ok(config, snapshot));
+      },
+      [kind]: async (config, body, model, activityId) => {
+        writeStarted.resolve();
+        await settleWrite.promise;
+        if (kind === "position") {
+          model.state = canonical(model.detail, { saved: body.activityId, version: 1 });
+          return ok(config, model.state.position);
+        }
+        model.state = canonical(model.detail, { credited: [activityId], percentage: 25 });
+        return ok(config, { activityId, ...body, ...fact });
+      },
+    });
+    await ready();
+    await app.user.click(kind === "credit" ? accept() : nav().getByRole("button", { name: "Từ vựng" }));
+    await writeStarted.promise;
+    await act(async () => app.router.navigate(path(nextLessonId)));
+    await ready();
+    expect(screen.getByRole("heading", { name: "Bài học khác" })).toBeVisible();
+    await act(async () => app.router.navigate(path()));
+    await staleReadStarted.promise;
+    await act(async () => finishStaleRead.resolve());
+    await ready();
+    expect(within(summary()).getByRole("progressbar", { name: "Bài học" })).toHaveAttribute("value", "0");
+    expect(app.client.getQueryData(app.key("learning-state")).position.checkpointVersion).toBe(0);
+    expect(readsA).toBe(2);
+    if (kind === "position") {
+      await app.user.click(nav().getByRole("button", { name: "Từ vựng" }));
+      await app.user.click(button("Tiếp tục"));
+      expect(button("Lưu vị trí")).toBeDisabled();
+    }
+    await act(async () => settleWrite.resolve());
+    await waitFor(() => expect(readsA, "one automatic canonical GET after settlement").toBe(3));
+    if (kind === "credit") {
+      await screen.findByText("Đã xác nhận nội dung hiện tại.");
+      expect(within(summary()).getByRole("progressbar", { name: "Bài học" })).toHaveAttribute("value", "25");
+      countWrites(app, [["/activities/" + first + "/credit", { contentFingerprint: oldToken }]]);
+    } else {
+      await waitFor(() => expect(within(summary())
+        .getByText(app.model.detail.milestones[0].title + " · Từ vựng")).toBeVisible());
+      expect(app.client.getQueryData(app.key("learning-state")).position)
+        .toMatchObject({ activityId: second, checkpointVersion: 1 });
+      expect(screen.getByRole("heading", { name: app.model.detail.milestones[1].title })).toBeVisible();
+      expect(button("Lưu vị trí")).toBeEnabled();
+      countWrites(app, [["/learning-position", { activityId: second, expectedCheckpointVersion: 0 }]]);
+    }
+    expect(app.reads("").map(({ id }) => id)).toEqual([lessonId, nextLessonId, lessonId]);
+    expect(app.reads("/learning-state").map(({ id }) => id)).toEqual([lessonId, nextLessonId, lessonId, lessonId]);
+  });
+
+  it("FIX-AC03 marks inactive A stale without refreshing or writing B", async () => {
+    const writeStarted = deferred(), settleWrite = deferred();
+    const next = detail({ id: nextLessonId, title: "Bài học khác" });
+    const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+    const app = setup({
+      client,
+      detailRead: (config, id, model) => ok(config, id === nextLessonId ? next : model.detail),
+      stateRead: (config, id, model) => ok(config, id === nextLessonId ? canonical(next) : model.state),
+      credit: async (config, body, model, id) => {
+        writeStarted.resolve();
+        await settleWrite.promise;
+        model.state = canonical(model.detail, { credited: [id], percentage: 25 });
+        return ok(config, { activityId: id, ...body, ...fact });
+      },
+    });
+    await ready();
+    await app.user.click(accept());
+    await writeStarted.promise;
+    await act(async () => app.router.navigate(path(nextLessonId)));
+    await ready();
+    const stateA = app.key("learning-state");
+    const stateB = app.key("learning-state", nextLessonId);
+    const originalB = client.getQueryState(stateB);
+    expect(client.getQueryState(stateA).isInvalidated).toBe(false);
+    await act(async () => settleWrite.resolve());
+    await waitFor(() => expect(client.isMutating()).toBe(0));
+    expect(client.getQueryState(stateA).isInvalidated).toBe(true);
+    expect(client.getQueryState(stateB)).toBe(originalB);
+    expect(app.reads("/learning-state").map(({ id }) => id)).toEqual([lessonId, nextLessonId]);
+    expect(app.reads("").map(({ id }) => id)).toEqual([lessonId, nextLessonId]);
+    expect(screen.getByRole("heading", { name: "Bài học khác" })).toBeVisible();
+    await act(async () => app.router.navigate(path()));
+    await screen.findByText("Đã xác nhận nội dung hiện tại.");
+    expect(within(summary()).getByRole("progressbar", { name: "Bài học" })).toHaveAttribute("value", "25");
+    expect(client.getQueryState(stateA).isInvalidated).toBe(false);
+    expect(app.reads("/learning-state").map(({ id }) => id)).toEqual([lessonId, nextLessonId, lessonId]);
+    expect(app.writes().map(({ id }) => id)).toEqual([lessonId]);
+    countWrites(app, [["/activities/" + first + "/credit", { contentFingerprint: oldToken }]]);
+  });
+
+  it("FIX-AC05 replaces an initial in-flight pre-commit GET and ignores its late result", async () => {
+    const writeStarted = deferred(), settleWrite = deferred();
+    const staleReadStarted = deferred(), finishStaleRead = deferred();
+    const next = detail({ id: nextLessonId, title: "Bài học khác" });
+    let readsA = 0;
+    const app = setup({
+      detailRead: (config, id, model) => ok(config, id === nextLessonId ? next : model.detail),
+      stateRead: async (config, id, model) => {
+        if (id === nextLessonId) return ok(config, canonical(next));
+        if (++readsA !== 2) return ok(config, model.state);
+        const stale = model.state;
+        staleReadStarted.resolve();
+        await finishStaleRead.promise;
+        return ok(config, stale);
+      },
+      credit: async (config, body, model, id) => {
+        writeStarted.resolve();
+        await settleWrite.promise;
+        model.state = canonical(model.detail, { credited: [id], percentage: 25 });
+        return ok(config, { activityId: id, ...body, ...fact });
+      },
+    });
+    await ready();
+    await app.user.click(accept());
+    await writeStarted.promise;
+    await act(async () => app.router.navigate(path(nextLessonId)));
+    await ready();
+    const stateA = app.key("learning-state");
+    app.client.removeQueries({ queryKey: stateA, exact: true });
+    await act(async () => app.router.navigate(path()));
+    await staleReadStarted.promise;
+    expect(app.client.getQueryState(stateA)).toMatchObject({ data: undefined, fetchStatus: "fetching" });
+    await act(async () => settleWrite.resolve());
+    await screen.findByText("Đã xác nhận nội dung hiện tại.");
+    const freshState = app.client.getQueryData(stateA);
+    expect(freshState.lessonCoverage.coveragePercent).toBe(25);
+    await act(async () => finishStaleRead.resolve());
+    expect(app.client.getQueryData(stateA)).toBe(freshState);
+    expect(screen.getByText("Đã xác nhận nội dung hiện tại.")).toBeVisible();
+    expect(within(summary()).getByRole("progressbar", { name: "Bài học" })).toHaveAttribute("value", "25");
+    expect(app.reads("/learning-state").map(({ id }) => id)).toEqual([lessonId, nextLessonId, lessonId, lessonId]);
+    countWrites(app, [["/activities/" + first + "/credit", { contentFingerprint: oldToken }]]);
+  });
+
+  it("FIX-AC06 reconciles remounted credit when the server commits and the acknowledgment is lost", async () => {
+    const writeStarted = deferred(), settleWrite = deferred();
+    const next = detail({ id: nextLessonId, title: "Bài học khác" });
+    const app = setup({
+      detailRead: (config, id, model) => ok(config, id === nextLessonId ? next : model.detail),
+      stateRead: (config, id, model) => ok(config, id === nextLessonId ? canonical(next) : model.state),
+      credit: async (config, _body, model, id) => {
+        writeStarted.resolve();
+        await settleWrite.promise;
+        model.state = canonical(model.detail, { credited: [id], percentage: 25 });
+        return network(config);
+      },
+    });
+    await ready();
+    await app.user.click(accept());
+    await writeStarted.promise;
+    await act(async () => app.router.navigate(path(nextLessonId)));
+    await ready();
+    await act(async () => app.router.navigate(path()));
+    await ready();
+    expect(app.reads("/learning-state").map(({ id }) => id)).toEqual([lessonId, nextLessonId, lessonId]);
+    expect(screen.queryByText("Đã xác nhận nội dung hiện tại.")).not.toBeInTheDocument();
+    expect(within(summary()).getByRole("progressbar", { name: "Bài học" })).toHaveAttribute("value", "0");
+    await act(async () => settleWrite.resolve());
+    await screen.findByText("Đã xác nhận nội dung hiện tại.");
+    expect(within(summary()).getByRole("progressbar", { name: "Bài học" })).toHaveAttribute("value", "25");
+    expect(app.reads("/learning-state").map(({ id }) => id)).toEqual([lessonId, nextLessonId, lessonId, lessonId]);
+    countWrites(app, [["/activities/" + first + "/credit", { contentFingerprint: oldToken }]]);
+  });
+});
 
 describe("Learner Learning State contract", () => {
   it("resumes a saved ID without a write, separates recommendation, then writes exact position and credit requests", async () => {
@@ -185,12 +369,20 @@ describe("Learner Learning State contract", () => {
     countWrites(app, [["/learning-position", { activityId: first, expectedCheckpointVersion: 3 }]]);
   });
 
-  it("confirms only by explicit action, suppresses duplicate clicks and waits for canonical credit", async () => {
+  it("FIX-AC08 suppresses duplicate clicks and keeps the shared guard until mounted readback finishes", async () => {
     const response = deferred();
-    const app = setup({ credit: (config, body, model, id) => response.promise.then(() => {
-      model.state = canonical(model.detail, { credited: [id] });
-      return ok(config, { activityId: id, ...body, ...fact });
-    }) });
+    const readbackStarted = deferred(), finishReadback = deferred();
+    const app = setup({
+      stateRead: (config, _id, model) => {
+        if (!model.state.lessonCoverage.creditedActivities) return ok(config, model.state);
+        readbackStarted.resolve();
+        return finishReadback.promise.then(() => ok(config, model.state));
+      },
+      credit: (config, body, model, id) => response.promise.then(() => {
+        model.state = canonical(model.detail, { credited: [id] });
+        return ok(config, { activityId: id, ...body, ...fact });
+      }),
+    });
     await ready();
     await app.user.click(button("Tiếng Anh"));
     countWrites(app, []);
@@ -199,9 +391,52 @@ describe("Learner Learning State contract", () => {
     expect(accept()).toBeDisabled();
     expect(screen.queryByText("Đã xác nhận nội dung hiện tại.")).not.toBeInTheDocument();
     expect(app.writes("credit")).toHaveLength(1);
+    const generation = getSessionGeneration();
+    await act(async () => rotateAuthSession(refreshResult(), generation));
+    expect(getSessionGeneration()).toBe(generation);
     await act(async () => response.resolve());
+    await readbackStarted.promise;
+    const mutationKey = [...app.key("detail"), "learning-state-write"];
+    expect(app.client.isMutating({ mutationKey, exact: true })).toBe(1);
+    expect(screen.queryByText("Đã xác nhận nội dung hiện tại.")).not.toBeInTheDocument();
+    await act(async () => finishReadback.resolve());
     expect(await screen.findByText("Đã xác nhận nội dung hiện tại.")).toBeVisible();
-    expect(app.writes("credit")).toHaveLength(1);
+    expect(app.client.isMutating({ mutationKey, exact: true })).toBe(0);
+    expect(app.reads("/learning-state")).toHaveLength(2);
+    expect(app.reads("")).toHaveLength(1);
+    countWrites(app, [["/activities/" + first + "/credit", { contentFingerprint: oldToken }]]);
+  });
+
+  it("FIX-AC08 withholds pre-commit controls when post-write readback is paused offline", async () => {
+    const writeStarted = deferred(), settleWrite = deferred();
+    const app = setup({
+      credit: async (config, body, model, id) => {
+        writeStarted.resolve();
+        await settleWrite.promise;
+        model.state = canonical(model.detail, { credited: [id] });
+        return ok(config, { activityId: id, ...body, ...fact });
+      },
+    });
+    await ready();
+    await app.user.click(accept());
+    await writeStarted.promise;
+    try {
+      await act(async () => {
+        onlineManager.setOnline(false);
+        settleWrite.resolve();
+      });
+      await screen.findByText("Đang tải trạng thái học…");
+      expect(app.client.getQueryState(app.key("learning-state")).fetchStatus).toBe("paused");
+      expect(screen.queryByRole("button", { name: "Xác nhận hoạt động" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Lưu vị trí" })).not.toBeInTheDocument();
+      expect(app.reads("/learning-state")).toHaveLength(1);
+    } finally {
+      await act(async () => onlineManager.setOnline(true));
+    }
+    await screen.findByText("Đã xác nhận nội dung hiện tại.");
+    expect(screen.queryByText("Chưa thể kiểm tra thay đổi. Hãy tải lại trạng thái học.")).not.toBeInTheDocument();
+    expect(app.reads("/learning-state")).toHaveLength(2);
+    countWrites(app, [["/activities/" + first + "/credit", { contentFingerprint: oldToken }]]);
   });
 
   it.each(["fingerprints", "activity order", "milestone grouping", "lesson identity"])(
@@ -398,7 +633,7 @@ describe("Scoped Learning State and compatibility", () => {
     countWrites(app, []);
   });
 
-  it.each(["credit", "position"])("ignores a delayed %s acknowledgment after account replacement", async (kind) => {
+  it.each(["credit", "position"])("FIX-AC04 ignores a delayed %s acknowledgment after account replacement", async (kind) => {
     const pending = deferred(), started = deferred();
     const delay = (config, body, _model, id) => {
       started.resolve();
@@ -412,14 +647,20 @@ describe("Scoped Learning State and compatibility", () => {
     else await app.user.click(nav().getByRole("button", { name: "Từ vựng" }));
     await started.promise;
     const oldKey = app.key("learning-state");
+    const oldDetailKey = app.key("detail");
     await act(async () => app.auth.current.setSession(loginResult("learner-b")));
     await ready();
-    const readCount = app.reads("/learning-state").length;
+    const readsAfterSwitch = app.calls.filter(({ method }) => method === "get");
+    const newState = app.client.getQueryData(app.key("learning-state"));
     await act(async () => pending.resolve());
-    expect(app.reads("/learning-state")).toHaveLength(readCount);
+    expect(app.calls.filter(({ method }) => method === "get")).toEqual(readsAfterSwitch);
     expect(app.writes()).toHaveLength(1);
-    expect(app.client.getQueryData(oldKey)).toBeUndefined();
+    expect(app.client.getQueryState(oldKey)).toBeUndefined();
+    expect(app.client.getQueryState(oldDetailKey)).toBeUndefined();
+    expect(app.client.getQueryData(app.key("learning-state"))).toBe(newState);
     expect(current()).toHaveAccessibleName("Hội thoại");
+    expect(screen.queryByText("Đã xác nhận nội dung hiện tại.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Đã lưu vị trí đang xem.")).not.toBeInTheDocument();
     expect(accept()).toBeEnabled();
   });
 
@@ -568,8 +809,8 @@ describe("Scoped Learning State and compatibility", () => {
     countWrites(app, []);
   });
 
-  it("refreshes once for a vanished or ineligible Activity and keeps navigation available", async () => {
-    const app = setup({ credit: (config) => rejection(config, 404, 6014) });
+  it.each([6014, 6015])("refreshes once for vanished or ineligible Activity %s and keeps navigation available", async (code) => {
+    const app = setup({ credit: (config) => rejection(config, code === 6014 ? 404 : 409, code) });
     await ready();
     await app.user.click(accept());
     expect(await screen.findByText("Hoạt động đã thay đổi hoặc không còn khả dụng.")).toBeVisible();
@@ -577,5 +818,50 @@ describe("Scoped Learning State and compatibility", () => {
     expect(app.reads("/learning-state")).toHaveLength(2);
     expect(button("Tiếp tục")).toBeEnabled();
     expect(app.writes("credit")).toHaveLength(1);
+  });
+
+  it("FIX-AC07 drops protected content when a rejected write and paired detail read deny access", async () => {
+    let denied = false;
+    const app = setup({
+      detailRead: (config, _id, model) => denied ? rejection(config, 403, 8005) : ok(config, model.detail),
+      stateRead: (config, _id, model) => denied ? rejection(config, 409, 8005) : ok(config, model.state),
+      credit: (config) => {
+        denied = true;
+        return rejection(config, 403, 8005);
+      },
+    });
+    await ready();
+    await app.user.click(accept());
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Các lượt thoại" })).not.toBeInTheDocument());
+    await waitFor(() => expect(app.client.isMutating()).toBe(0));
+    expect(screen.queryByText("Đã xác nhận nội dung hiện tại.")).not.toBeInTheDocument();
+    expect(app.reads("")).toHaveLength(2);
+    expect(app.reads("/learning-state")).toHaveLength(2);
+    countWrites(app, [["/activities/" + first + "/credit", { contentFingerprint: oldToken }]]);
+  });
+
+  it("FIX-AC07 withholds success on failed post-write readback until an explicit retry", async () => {
+    let unavailable = false;
+    const app = setup({
+      stateRead: (config, _id, model) => unavailable ? rejection(config, 503, 9999) : ok(config, model.state),
+      credit: (config, body, model, id) => {
+        unavailable = true;
+        model.state = canonical(model.detail, { credited: [id] });
+        return ok(config, { activityId: id, ...body, ...fact });
+      },
+    });
+    await ready();
+    await app.user.click(accept());
+    await screen.findByText("Chưa thể kiểm tra thay đổi. Hãy tải lại trạng thái học.");
+    expect(screen.queryByText("Đã xác nhận nội dung hiện tại.")).not.toBeInTheDocument();
+    expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Xác nhận hoạt động" })).not.toBeInTheDocument();
+    expect(app.client.isMutating()).toBe(0);
+    expect(app.reads("/learning-state")).toHaveLength(2);
+    unavailable = false;
+    await app.user.click(button("Tải lại trạng thái học"));
+    await screen.findByText("Đã xác nhận nội dung hiện tại.");
+    expect(app.reads("/learning-state")).toHaveLength(3);
+    countWrites(app, [["/activities/" + first + "/credit", { contentFingerprint: oldToken }]]);
   });
 });
