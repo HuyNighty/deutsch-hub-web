@@ -2,7 +2,7 @@ import { useId } from "react";
 import { Button } from "@/shared/ui/components/button";
 import styles from "./StructuredLesson.module.scss";
 
-const roleLabels = { CONTEXT: "Hội thoại", VOCABULARY: "Từ vựng" };
+const roleLabels = { CONTEXT: "Hội thoại", VOCABULARY: "Từ vựng", PRACTICE: "Luyện tập" };
 
 function Coverage({ label, coverage }) {
   const { creditedActivities, eligibleActivities, coveragePercent } = coverage;
@@ -37,7 +37,7 @@ export function LearningStatePanel({ learning, fingerprintStatus, activities, cu
     );
   }
 
-  const find = (id) => activities.find(({ activity }) => activity.id === id);
+  const find = (id) => activities.find(({ activity }) => activity.id === id && activity.contentFingerprint);
   const saved = find(state.position.activityId);
   const resume = find(state.resumeActivityId);
   const recommended = find(state.recommendedNextActivityId);
@@ -57,6 +57,9 @@ export function LearningStatePanel({ learning, fingerprintStatus, activities, cu
         <Coverage label="Bài học" coverage={state.lessonCoverage} />
         {currentCoverage && <Coverage label={current.milestone.title} coverage={currentCoverage} />}
       </div>
+      {activities.some(({ activity }) => activity.role === "PRACTICE" && !activity.practice.available) && (
+        <p className={styles.status}>{state.lessonCoverage.eligibleActivities}/{activities.length} hoạt động hiện đủ điều kiện tính tiến độ.</p>
+      )}
       <div className={styles.stateActions}>
         <div>
           <p className={styles.label}>Vị trí đã lưu</p>
@@ -93,6 +96,13 @@ export function ActivityCredit({ learning, current }) {
   const credited = state.milestones.find(({ milestoneId }) => milestoneId === current.milestone.id)
     ?.activities.find(({ activityId }) => activityId === current.activity.id);
   if (!credited) return null;
+
+  if (current.activity.role === "PRACTICE") {
+    const message = credited.currentCredit ? "Đã đạt yêu cầu luyện tập ở phiên bản hiện tại."
+      : credited.hasHistoricalCredit ? "Bạn đã đạt ở phiên bản trước của hoạt động này."
+        : "Chưa đạt yêu cầu luyện tập ở phiên bản hiện tại.";
+    return <p className={styles.status} role="status">{message}</p>;
+  }
 
   const confirming = pending?.kind === "credit" && pending.id === current.activity.id;
   const message = confirming ? "Đang xác nhận hoạt động…" : credited.currentCredit ? "Đã xác nhận nội dung hiện tại."

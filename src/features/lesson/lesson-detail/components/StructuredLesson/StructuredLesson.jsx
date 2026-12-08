@@ -2,10 +2,11 @@ import { useId, useRef, useState } from "react";
 import { Button } from "@/shared/ui/components/button";
 import useStructuredLearningState from "../../hooks/useStructuredLearningState";
 import { ActivityCredit, LearningStatePanel } from "./LearningStatePanel";
+import PracticePlayer from "./PracticePlayer";
 import VocabularyRecall from "./VocabularyRecall";
 import styles from "./StructuredLesson.module.scss";
 
-const roleLabels = { CONTEXT: "Hội thoại", VOCABULARY: "Từ vựng" };
+const roleLabels = { CONTEXT: "Hội thoại", VOCABULARY: "Từ vựng", PRACTICE: "Luyện tập" };
 
 function Translations({ entry, english, vietnamese }) {
   return (english || vietnamese) && (
@@ -63,7 +64,7 @@ export default function StructuredLesson({ detail }) {
   const milestoneTitleId = useId();
   const activityPanelId = useId();
   const activityHeading = useRef(null);
-  const milestones = learning.state?.lessonCoverage.eligibleActivities > 0
+  const milestones = !detail.learningContract && learning.state?.lessonCoverage.eligibleActivities > 0
     ? detail.milestones.map((entry) => ({
       ...entry, activities: entry.activities.filter((activity) => activity.contentFingerprint),
     })).filter((entry) => entry.activities.length > 0)
@@ -137,13 +138,13 @@ export default function StructuredLesson({ detail }) {
           </nav>
         </div>
 
-        <fieldset className={styles.languages}>
+        {activity.role !== "PRACTICE" && <fieldset className={styles.languages}>
           <legend className={styles.label}>Bản dịch</legend>
           <Button size="sm" variant={english ? "primary" : "outline"}
             aria-pressed={english} onClick={() => setEnglish((value) => !value)}>Tiếng Anh</Button>
           <Button size="sm" variant={vietnamese ? "primary" : "outline"}
             aria-pressed={vietnamese} onClick={() => setVietnamese((value) => !value)}>Tiếng Việt</Button>
-        </fieldset>
+        </fieldset>}
 
         {activity.role === "VOCABULARY" && (
           <div className={styles.inlineControls}>
@@ -153,7 +154,9 @@ export default function StructuredLesson({ detail }) {
           </div>
         )}
         <div id={activityPanelId} className={styles.activity}>
-          {activity.role === "VOCABULARY" && recall ? (
+          {activity.role === "PRACTICE" ? (
+            <PracticePlayer key={activity.id} detail={detail} activity={activity} learning={learning} />
+          ) : activity.role === "VOCABULARY" && recall ? (
             <VocabularyRecall key={activity.id + ":" + (activity.contentFingerprint ?? JSON.stringify(activity.content))}
               resources={activity.content} english={english} vietnamese={vietnamese} />
           ) : activity.content.map(({ id, title, text }) => (

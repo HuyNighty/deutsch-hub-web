@@ -239,3 +239,61 @@
     &:hover { transform: none; }
   }
 }
+
+.practiceSummary,
+.practiceQuestion,
+.practiceHistory {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+}
+
+.practiceQuestion,
+.practiceHistory {
+  padding-block: 0.75rem;
+}
+
+.practiceOptions,
+.practiceHistoryList {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.practiceOptions legend {
+  padding: 0 0 0.5rem;
+  font-weight: 600;
+}
+
+.practiceOptions label,
+.practiceHistoryList li {
+  display: flex;
+  align-items: baseline;
+  gap: 0.65rem;
+}
+
+.practiceOptions label {
+  padding: 0.4rem 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+.practiceOptions label:focus-within {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.practiceHistoryList li {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  padding-block: 0.5rem;
+  border-block-start: 1px solid currentColor;
+}
+
+.practiceFeedback {
+  padding: 0.65rem 0.8rem;
+  border-inline-start: 2px solid currentColor;
+  overflow-wrap: anywhere;
+}

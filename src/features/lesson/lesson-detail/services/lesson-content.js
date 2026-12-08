@@ -1,5 +1,6 @@
 import { ApiError } from "@/shared/api/api-error";
-import { isContentFingerprint } from "./learning-state.service";
+import { PRACTICE_CONTRACT } from "./learner-lesson-query";
+import { isContentFingerprint, isPracticeFingerprint } from "./learning-state.service";
 
 export const UNAVAILABLE_LESSON_CONTENT = "UNAVAILABLE_LESSON_CONTENT";
 
@@ -80,12 +81,25 @@ function resolveStructuredLesson(lesson) {
   }
 
   const activityIds = new Set();
-  return ordered(lesson.milestones).map((milestone) => {
+  const practiceItems = new Set();
+  const mixed = lesson.learningContract === PRACTICE_CONTRACT;
+  const milestones = ordered(lesson.milestones).map((milestone) => {
     requireContent(hasText(milestone.title));
     requireOrderedEntities(milestone.activities);
     const activities = ordered(milestone.activities).map((activity) => {
       requireContent(!activityIds.has(activity.id));
       activityIds.add(activity.id);
+      if (activity.role === "PRACTICE") {
+        requireContent(mixed && isId(activity.practice?.definitionId)
+          && typeof activity.practice.available === "boolean"
+          && Array.isArray(activity.contentRefs) && activity.contentRefs.length === 1);
+        const item = items.get(activity.contentRefs[0]);
+        requireContent(item?.type === "QUIZ" && isId(item.quizId) && item.mediaId === null
+          && !practiceItems.has(item.id));
+        practiceItems.add(item.id);
+        return { id: activity.id, role: activity.role, practice: activity.practice, title: item.title };
+      }
+      requireContent(!Object.hasOwn(activity, "practice"));
       const purpose = activity.role === "CONTEXT" ? "CONTEXT_TRANSCRIPT" : activity.role;
       requireContent((activity.role === "CONTEXT" || activity.role === "VOCABULARY")
         && Array.isArray(activity.contentRefs) && activity.contentRefs.length > 0
@@ -99,24 +113,34 @@ function resolveStructuredLesson(lesson) {
     });
     return { id: milestone.id, title: milestone.title, activities };
   });
+  requireContent(mixed === (practiceItems.size > 0));
+  return milestones;
 }
 
 export function selectLessonContent(lesson, requestedLessonId) {
   requireContent(isObject(lesson) && lesson.id === requestedLessonId);
+  const mixed = lesson.learningContract === PRACTICE_CONTRACT;
+  requireContent(lesson.learningContract === undefined || (mixed && lesson.structureMode === "C_LITE"));
   if (lesson.structureMode === "C_LITE") {
     const milestones = resolveStructuredLesson(lesson);
     if (!Object.hasOwn(lesson, "activityFingerprints")) {
+      requireContent(!mixed);
       return { lesson, milestones, fingerprintStatus: "absent" };
     }
     const fingerprints = lesson.activityFingerprints;
-    const activityIds = new Set(milestones.flatMap(({ activities }) => activities.map(({ id }) => id)));
+    const activities = new Map(milestones.flatMap(({ activities }) => activities.map((activity) => [activity.id, activity])));
     if (!isObject(fingerprints) || !Object.entries(fingerprints).every(([id, value]) =>
-      activityIds.has(id) && isContentFingerprint(value))) {
+      activities.has(id) && isContentFingerprint(value)
+        && isPracticeFingerprint(value) === (activities.get(id).role === "PRACTICE"))) {
+      requireContent(!mixed);
       return { lesson, milestones, fingerprintStatus: "invalid" };
     }
     for (const milestone of milestones) {
       for (const activity of milestone.activities) {
         activity.contentFingerprint = Object.hasOwn(fingerprints, activity.id) ? fingerprints[activity.id] : null;
+        if (activity.role === "PRACTICE") {
+          requireContent(activity.practice.available === (activity.contentFingerprint !== null));
+        }
       }
     }
     return { lesson, milestones, fingerprintStatus: "valid" };

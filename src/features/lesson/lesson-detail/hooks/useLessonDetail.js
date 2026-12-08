@@ -29,6 +29,7 @@ export default function useLessonDetail(courseId, lessonId) {
     lesson: isAuthenticated ? content?.lesson : undefined,
     milestones: isAuthenticated ? content?.milestones : undefined,
     fingerprintStatus: content?.fingerprintStatus,
+    learningContract: content?.lesson.learningContract,
     scope: { accountSubject, generation, courseId, lessonId, key },
     loading,
     isFetching,

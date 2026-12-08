@@ -11,10 +11,10 @@ import {
 const ambiguous = (error) => error.status == null || error.status === 408 || error.status >= 500;
 const lostAccess = (error) => error?.status === 403 || error?.status === 410
   || [5012, 6005, 8005, 8009].includes(error?.code);
-const changedContent = (error) => [6014, 6015, 6017].includes(error.code);
+const changedContent = (error) => [6014, 6015, 6017, 6030].includes(error.code);
 
 export default function useStructuredLearningState(detail) {
-  const { scope, milestones, fingerprintStatus, isFetching: fetchingDetail, refetch: refetchDetail } = detail;
+  const { scope, milestones, fingerprintStatus, learningContract, isFetching: fetchingDetail, refetch: refetchDetail } = detail;
   const { accountSubject, generation, courseId, lessonId } = scope;
   const queryClient = useQueryClient();
   const mounted = useRef(false);
@@ -59,7 +59,7 @@ export default function useStructuredLearningState(detail) {
     return flight;
   }, [canQuery, inScope, refetchDetail, refetchState]);
 
-  const mismatch = canQuery && !!data && !matchesLearningContent(lessonId, milestones, data);
+  const mismatch = canQuery && !!data && !matchesLearningContent(lessonId, milestones, data, learningContract);
   const loading = refreshing || fetchingDetail || (canQuery && (fetchingState || statePaused || (!data && !error)));
   const state = canQuery && !loading && !error && !mismatch ? data : null;
 
@@ -160,7 +160,7 @@ export default function useStructuredLearningState(detail) {
   }
 
   function confirmCredit(activity, projection) {
-    if (activity?.contentFingerprint && projection?.currentCredit === null
+    if (activity?.role !== "PRACTICE" && activity?.contentFingerprint && projection?.currentCredit === null
       && projection.contentFingerprint === activity.contentFingerprint) {
       void submit({ kind: "credit", id: activity.id, fingerprint: activity.contentFingerprint });
     }
@@ -168,6 +168,7 @@ export default function useStructuredLearningState(detail) {
 
   return {
     state, canWrite, busy, pending, notice, loading, mismatch,
+    confirmed: canQuery && !!data && !error && !mismatch && !fetchingDetail,
     unavailable: fingerprintStatus === "invalid" || !!error,
     retry: () => refresh(),
     savePosition, confirmCredit,
