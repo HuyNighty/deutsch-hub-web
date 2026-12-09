@@ -4,6 +4,7 @@ import { isCurrentSession } from "@/shared/auth/auth-session";
 import { decodeJwtPayload } from "@/shared/auth/jwt";
 import { getAccessToken } from "@/shared/auth/token";
 import { getLearningState, matchesLearningContent } from "../services/learning-state.service";
+import { reflectionKey } from "../services/learning-reflection.service";
 import { learnerLessonKey } from "../services/learner-lesson-query";
 import {
   finalStatus, getPracticeAttempt, getPracticeDefinition, getPracticeHistory, matchesAttempt, sendPracticeCommand,
@@ -145,6 +146,9 @@ export default function usePractice({ detail, activity, learning, historyOpen, r
     const refreshState = blocked || intent.kind === "finalize";
     if (refreshState) queries.push(exact(stateKey));
     if (blocked) queries.push(exact(scope.key));
+    if (blocked || (intent.kind === "finalize" && (!error || ambiguous(error)))) {
+      queries.push(exact(reflectionKey(scope)));
+    }
     if (blocked) {
       // Drop inactive sensitive data on a binding or access failure. Mounted readers
       // withhold data during revalidation and replace it with the canonical response.
@@ -277,6 +281,6 @@ export default function usePractice({ detail, activity, learning, historyOpen, r
     resetHistory: () => client.resetQueries(exact(historyKey)),
     review, reviewError: reviewQuery.error,
     error: currentError,
-    refresh: () => refresh([...findResources(["definition", "attempt", "review", "history"]), exact(stateKey), exact(scope.key)]),
+    refresh: () => refresh([...findResources(["definition", "attempt", "review", "history"]), exact(stateKey), exact(scope.key), exact(reflectionKey(scope))]),
   };
 }

@@ -29,7 +29,10 @@ const withContract = (config) => ({
 });
 
 export async function getLearningState(courseId, lessonId, config) {
-  const state = await apiClient.get(`${basePath(courseId, lessonId)}/learning-state`, withContract(config));
+  return parseLearningState(await apiClient.get(`${basePath(courseId, lessonId)}/learning-state`, withContract(config)));
+}
+
+export function parseLearningState(state) {
   const position = state?.position;
   // Compare the lesson identity with the displayed snapshot, even if it is another valid UUID.
   if ((state?.learningContract !== undefined && state.learningContract !== PRACTICE_CONTRACT)

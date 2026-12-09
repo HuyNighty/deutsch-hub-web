@@ -1,6 +1,8 @@
 import { useId, useState } from "react";
 import { Button } from "@/shared/ui/components/button";
 import usePractice from "../../hooks/usePractice";
+import { PracticeReflection, ReflectionObservation } from "./LearningReflection";
+import { finalStatus } from "../../services/practice.service";
 import styles from "./StructuredLesson.module.scss";
 
 const statusLabels = {
@@ -71,6 +73,8 @@ function PracticeQuestion({ question, answerId, onChoose, onCommand, editable, p
           <strong>{evaluation.correct ? "Đúng" : "Chưa đúng"} · {evaluation.earnedPoints}/1 điểm</strong>
           <p>{evaluation.feedback}</p>
           <p>{evaluation.explanation}</p>
+          <p><ReflectionObservation fact={{ questionId, status, correct: evaluation.correct,
+            maxHintLevel: evaluation.maxHintLevel, earnedPoints: evaluation.earnedPoints }} /></p>
           <small>Đã đánh giá <Timestamp value={evaluation.evaluatedAt} /></small>
         </div>
       )}
@@ -145,6 +149,7 @@ function PracticeHistory({ practice, reviewId, onReview }) {
     return (
       <section className={styles.practiceHistory} aria-label="Xem lại lượt làm">
         <h4>Xem lại lượt làm</h4>
+        <p>Lượt đang xem trong lịch sử</p>
         <div><Button size="sm" variant="outline" onClick={() => onReview(null)}>Về lịch sử</Button></div>
         {practice.review ? <>
           <AttemptSummary summary={practice.review.summary} />
@@ -187,7 +192,7 @@ function PracticeHistory({ practice, reviewId, onReview }) {
   );
 }
 
-export default function PracticePlayer({ detail, activity, learning }) {
+export default function PracticePlayer({ detail, activity, learning, onNavigate }) {
   const [historyOpen, setHistoryOpen] = useState(false);
   const [reviewId, setReviewId] = useState(null);
   const practice = usePractice({ detail, activity, learning, historyOpen, reviewId });
@@ -220,6 +225,10 @@ export default function PracticePlayer({ detail, activity, learning }) {
           <Button variant="outline" onClick={() => practice.recover("read")}>Kiểm tra kết quả</Button>
           {practice.canReplay && <Button onClick={() => practice.recover("write")}>Thử lại yêu cầu</Button>}
         </div>
+      )}
+      {active && finalStatus(active.summary.status) && !reviewId && (
+        <PracticeReflection detail={detail} learning={learning} activity={activity} viewedId={active.summary.attemptId}
+          onNavigate={onNavigate} onReview={(id) => { setHistoryOpen(true); setReviewId(id); }} />
       )}
       <div className={styles.inlineControls}>
         {resumable && <Button disabled={busy} onClick={practice.resume}>Tiếp tục lượt làm</Button>}

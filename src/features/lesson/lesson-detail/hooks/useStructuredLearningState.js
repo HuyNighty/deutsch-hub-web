@@ -3,6 +3,7 @@ import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/
 import { isCurrentSession } from "@/shared/auth/auth-session";
 import { decodeJwtPayload } from "@/shared/auth/jwt";
 import { getAccessToken } from "@/shared/auth/token";
+import { reflectionKey } from "../services/learning-reflection.service";
 import { learnerLessonKey } from "../services/learner-lesson-query";
 import {
   confirmLearningActivity, getLearningState, matchesLearningContent, saveLearningPosition,
@@ -83,12 +84,15 @@ export default function useStructuredLearningState(detail) {
       }
       return confirmLearningActivity(courseId, lessonId, attempt.id, attempt.fingerprint, config);
     },
-    onSettled: async (_result, failure) => {
+    onSettled: async (_result, failure, attempt) => {
       if (!sameSession()) return;
       const refreshContent = failure && (changedContent(failure) || lostAccess(failure) || failure.code === 6013);
       if (failure && !refreshContent && failure.code !== 6016 && !ambiguous(failure)) return;
 
       const queries = [{ queryKey: stateKey, exact: true }];
+      if (attempt.kind === "credit" || refreshContent) {
+        queries.push({ queryKey: reflectionKey(scope), exact: true });
+      }
       if (refreshContent) {
         if (inScope()) reconciled.current = true;
         queries.push({ queryKey: learnerLessonKey(accountSubject, generation, courseId, lessonId, "detail"), exact: true });

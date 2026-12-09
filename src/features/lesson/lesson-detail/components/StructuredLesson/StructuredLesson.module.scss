@@ -297,3 +297,27 @@
   border-inline-start: 2px solid currentColor;
   overflow-wrap: anywhere;
 }
+
+.reflection {
+  display: grid;
+  gap: 0.65rem;
+  min-width: 0;
+  padding: 0.75rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.reflectionList {
+  display: grid;
+  gap: 0.4rem;
+  padding-inline-start: 1.25rem;
+}
+
+.reflection details summary {
+  cursor: pointer;
+}
+
+.reflection button {
+  white-space: normal;
+}

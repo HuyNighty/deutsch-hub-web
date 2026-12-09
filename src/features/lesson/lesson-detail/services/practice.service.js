@@ -64,7 +64,7 @@ function questionState(value) {
 export const finalStatus = (status) => status === "PASSED" || status === "FAILED";
 const validFinalScore = ({ status, score }) => status === "PASSED" ? integer(score, 2, 3) : integer(score, 0, 1);
 
-function summary(value, activityId) {
+export function isPracticeSummary(value, activityId) {
   return id(value?.attemptId) && value.activityId === activityId
     && id(value.definitionId) && id(value.quizRevisionId) && isPracticeFingerprint(value.contentFingerprint)
     && version(value.version) && policy(value) && utc(value.startedAt) && utc(value.updatedAt)
@@ -84,7 +84,7 @@ export function parseDefinition(value, expected) {
 }
 
 export function parseAttempt(value, activityId, attemptId) {
-  requireValid(fields(value, ["summary", "canWrite", "disclosure", "questions"]) && summary(value.summary, activityId) && value.summary.attemptId === attemptId
+  requireValid(fields(value, ["summary", "canWrite", "disclosure", "questions"]) && isPracticeSummary(value.summary, activityId) && value.summary.attemptId === attemptId
     && typeof value.canWrite === "boolean"
     && (value.disclosure === "RECEIPT" ? !value.canWrite && value.questions === null
       : value.disclosure === "FULL" && value.summary.status !== "STALE" && questions(value.questions, (entry) =>
@@ -101,7 +101,7 @@ export function matchesAttempt(attempt, definition) {
 
 export function parseHistory(value, activityId) {
   requireValid(Array.isArray(value?.items) && value.items.length <= 20
-    && value.items.every((entry) => summary(entry, activityId))
+    && value.items.every((entry) => isPracticeSummary(entry, activityId))
     && (value.nextCursor === null || text(value.nextCursor)));
   return value;
 }

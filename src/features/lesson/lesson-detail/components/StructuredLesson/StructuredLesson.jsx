@@ -2,6 +2,7 @@ import { useId, useRef, useState } from "react";
 import { Button } from "@/shared/ui/components/button";
 import useStructuredLearningState from "../../hooks/useStructuredLearningState";
 import { ActivityCredit, LearningStatePanel } from "./LearningStatePanel";
+import { LessonReflection } from "./LearningReflection";
 import PracticePlayer from "./PracticePlayer";
 import VocabularyRecall from "./VocabularyRecall";
 import styles from "./StructuredLesson.module.scss";
@@ -61,9 +62,11 @@ export default function StructuredLesson({ detail }) {
   const [english, setEnglish] = useState(true);
   const [vietnamese, setVietnamese] = useState(true);
   const [recall, setRecall] = useState(false);
+  const [reflectionOpen, setReflectionOpen] = useState(false);
   const milestoneTitleId = useId();
   const activityPanelId = useId();
   const activityHeading = useRef(null);
+  const overview = useRef(null);
   const milestones = !detail.learningContract && learning.state?.lessonCoverage.eligibleActivities > 0
     ? detail.milestones.map((entry) => ({
       ...entry, activities: entry.activities.filter((activity) => activity.contentFingerprint),
@@ -92,12 +95,23 @@ export default function StructuredLesson({ detail }) {
     if (save && target.activity.id !== activity.id) learning.savePosition(target.activity);
   }
 
+  function navigateReflection(id) {
+    setReflectionOpen(false);
+    const destination = activities.find(({ activity: target }) => target.id === id);
+    if (destination) select(destination, { focus: true });
+    else overview.current?.focus();
+  }
+
   return (
     <div className={styles.lesson}>
-      <LearningStatePanel learning={learning} fingerprintStatus={detail.fingerprintStatus}
-        activities={activities} current={current}
-        onResume={(target) => select(target, { focus: true, save: false })}
-        onRecommended={(target) => select(target, { focus: true })} />
+      <div ref={overview} tabIndex={-1}>
+        <LearningStatePanel learning={learning} fingerprintStatus={detail.fingerprintStatus}
+          activities={activities} current={current}
+          onResume={(target) => select(target, { focus: true, save: false })}
+          onRecommended={(target) => select(target, { focus: true })} />
+      </div>
+      {detail.fingerprintStatus === "valid" && <LessonReflection detail={detail} learning={learning}
+        open={reflectionOpen} onToggle={() => setReflectionOpen((value) => !value)} onNavigate={navigateReflection} />}
       <nav className={styles.situations} aria-label="Tình huống">
         <p className={styles.label} aria-hidden="true">Tình huống</p>
         <ol className={styles.choices}>
@@ -155,7 +169,7 @@ export default function StructuredLesson({ detail }) {
         )}
         <div id={activityPanelId} className={styles.activity}>
           {activity.role === "PRACTICE" ? (
-            <PracticePlayer key={activity.id} detail={detail} activity={activity} learning={learning} />
+            <PracticePlayer key={activity.id} detail={detail} activity={activity} learning={learning} onNavigate={navigateReflection} />
           ) : activity.role === "VOCABULARY" && recall ? (
             <VocabularyRecall key={activity.id + ":" + (activity.contentFingerprint ?? JSON.stringify(activity.content))}
               resources={activity.content} english={english} vietnamese={vietnamese} />

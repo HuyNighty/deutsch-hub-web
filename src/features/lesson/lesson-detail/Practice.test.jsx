@@ -6,6 +6,8 @@ import { setHttpHandler } from "@/test/http";
 import { getSessionGeneration, rotateAuthSession } from "@/shared/auth/auth-session";
 import { loginResult, mountSession, refreshResult, seedSession } from "@/test/session-fixtures";
 import LessonDetail from "./index";
+import { matchesReflectionContent, parseReflection, reflectionKey, REFLECTION_POLICY } from "./services/learning-reflection.service";
+import { classifyReflectionFact, reflectionRecommendations } from "./services/reflection-rules";
 import { learnerLessonKey } from "./services/learner-lesson-query";
 import { selectLessonContent } from "./services/lesson-content";
 import { parseAttempt, parseDefinition, parseHistory, parseReceipt } from "./services/practice.service";
@@ -73,8 +75,9 @@ function learningState(lesson, model) {
   const milestones = lesson.milestones.map(({ id, activities }) => {
     const relevant = activities.filter((entry) => lesson.activityFingerprints?.[entry.id]).map((entry) => ({
       activityId: entry.id, contentFingerprint: lesson.activityFingerprints[entry.id],
-      hasHistoricalCredit: !!model.credit && entry.id === activityId,
-      currentCredit: entry.id === activityId ? model.credit : null,
+      hasHistoricalCredit: entry.id === activityId ? !!model.credit : entry.id === uuid(30) && !!model.textCredit,
+      currentCredit: entry.id === activityId ? model.credit : entry.id === uuid(30) && model.textCredit
+        ? { source: "SELF_REPORTED", creditedAt: date } : null,
     }));
     return { milestoneId: id, coverage: count(relevant), activities: relevant };
   });
@@ -166,6 +169,13 @@ function setup(options = {}) {
     const copy = (value) => ok(config, structuredClone(value));
     if (!suffix) return copy(id === lessonId ? model.lesson : structuredLesson({ id }));
     if (suffix === "/learning-state") return copy(learningState(model.lesson, model));
+    if (suffix === "/learning-reflection") {
+      return options.reflection ? options.reflection(config, model, copy) : fail(config, 404, 6005);
+    }
+    if (suffix.endsWith("/credit") && options.credit) {
+      model.textCredit = body.contentFingerprint;
+      return copy({ activityId: uuid(30), contentFingerprint: body.contentFingerprint, source: "SELF_REPORTED", creditedAt: date });
+    }
     if (suffix === "/learning-position") {
       model.position = body.activityId;
       model.positionVersion += 1;
@@ -537,5 +547,293 @@ describe("Practice commands and durable readback", () => {
     expect(screen.queryByRole("button", { name: "H2" })).toBeNull();
     expect(await screen.findByText("Đề bài 1")).toBeVisible();
     expect(app.writes()).toHaveLength(1);
+  });
+});
+
+const reflectedQuestion = (level, correct, status = "EVALUATED", index = 0) => ({
+  questionId: questions[index].questionId, status, correct, maxHintLevel: level,
+  earnedPoints: Number(correct === true && level < 4),
+});
+const reflectedSummary = (overrides = {}) => ({
+  ...newAttempt().summary, status: "FAILED", score: 0, version: 1, endedAt: date, ...overrides,
+});
+const reflectionModel = (overrides = {}) => ({
+  lesson: mixed(), credit: fact, canWrite: true, position: activityId, positionVersion: 1, ...overrides,
+});
+function reflection(model = reflectionModel(), latest = {
+  summary: reflectedSummary(), disclosure: "FULL",
+  evidence: [reflectedQuestion(4, false), reflectedQuestion(4, null, "UNANSWERED_FINAL", 1), reflectedQuestion(0, false, "EVALUATED", 2)],
+}) {
+  const available = !!model.lesson.activityFingerprints[activityId];
+  return JSON.parse(JSON.stringify({
+    lessonId, reflectionPolicyId: REFLECTION_POLICY, learningState: learningState(model.lesson, model),
+    milestones: model.lesson.milestones.map(({ id, activities }) => ({
+      milestoneId: id,
+      practices: activities.filter(({ role }) => role === "PRACTICE").map(() => ({
+        activityId, available, definitionId, contentFingerprint: available ? fp : null,
+        latestCompatible: available ? latest : null,
+        recentFinalized: latest ? [latest.summary] : [],
+      })),
+    })),
+  }));
+}
+const reflect = (_config, model, copy) => copy(reflection(model));
+const keyForReflection = () => reflectionKey({ accountSubject: "learner-a", generation: getSessionGeneration(), courseId, lessonId });
+const overviewPanel = () => screen.getByRole("region", { name: "Nhìn lại bài học" });
+
+describe("Reflection canonical facts", () => {
+  it.each([0, 1, 2, 3, 4])("classifies both evaluated outcomes and finalized unanswered at H%s", (level) => {
+    expect(classifyReflectionFact(reflectedQuestion(level, true))).toBe(level === 4 ? "EV03" : level === 0 ? "EV01" : "EV02");
+    expect(classifyReflectionFact(reflectedQuestion(level, false))).toBe(level === 4 ? "EV03" : "EV04");
+    expect(classifyReflectionFact(reflectedQuestion(level, null, "UNANSWERED_FINAL"))).toBe("EV05");
+  });
+
+  it.each([
+    ["unknown policy", (data) => { data.reflectionPolicyId = "unknown"; }],
+    ["wrong lesson", (data) => { data.lessonId = nextLessonId; }],
+    ["question key leak", (data) => { data.milestones[0].practices[0].latestCompatible.evidence[0].answerId = uuid(5); }],
+    ["receipt disclosure leak", (data) => { data.milestones[0].practices[0].latestCompatible.disclosure = "RECEIPT"; }],
+    ["impossible H4 points", (data) => { data.milestones[0].practices[0].latestCompatible.evidence[0].earnedPoints = 1; }],
+    ["incorrect stored total", (data) => { data.milestones[0].practices[0].latestCompatible.summary.score = 1; }],
+    ["duplicate question", (data) => { data.milestones[0].practices[0].latestCompatible.evidence[1].questionId = questions[0].questionId; }],
+    ["duplicate activity", (data) => { data.milestones[0].practices.push(data.milestones[0].practices[0]); }],
+    ["summary belongs to unrelated activity", (data) => { data.milestones[0].practices[0].recentFinalized[0].activityId = uuid(5); }],
+    ["missing null field", (data) => { delete data.learningState.position.updatedAt; }],
+  ])("rejects %s", (_name, corrupt) => {
+    const data = reflection();
+    corrupt(data);
+    expect(() => parseReflection({ code: 200, result: data }, lessonId)).toThrow();
+  });
+
+  it("rejects inconsistent eligibility counts even for a text-only S2A response", () => {
+    const lesson = structuredLesson();
+    lesson.activityFingerprints = Object.fromEntries(lesson.milestones.flatMap(({ activities }) =>
+      activities.map(({ id }) => [id, textFp])));
+    const data = reflection(reflectionModel({ lesson, position: uuid(30) }), null);
+    expect(parseReflection({ code: 200, result: data }, lessonId)).toBe(data);
+    data.learningState.lessonCoverage.eligibleActivities = 9;
+    expect(() => parseReflection({ code: 200, result: data }, lessonId)).toThrow();
+  });
+
+  it("accepts a restored receipt and a latest compatible outside the three summaries", () => {
+    const data = reflection(reflectionModel(), { summary: reflectedSummary(), disclosure: "RECEIPT", evidence: null });
+    const reflected = data.milestones[0].practices[0];
+    reflected.recentFinalized = [9, 8, 7].map((id) => reflectedSummary({
+      attemptId: uuid(id), quizRevisionId: uuid(8), contentFingerprint: "practice-v1:" + "b".repeat(64),
+      endedAt: "2026-12-07T06:30:00.123457Z", updatedAt: "2026-12-07T06:30:00.123457Z",
+    }));
+    expect(parseReflection({ code: 200, result: data }, lessonId)).toBe(data);
+    reflected.recentFinalized.reverse();
+    expect(() => parseReflection({ code: 200, result: data }, lessonId)).toThrow();
+  });
+
+  it("matches the ordered lesson and retains H4 and wrong recommendations on real destinations", () => {
+    const lesson = mixed();
+    const detail = { ...selectLessonContent(lesson, lessonId), learningContract: contract, scope: { lessonId } };
+    const data = reflection();
+    expect(matchesReflectionContent(data, detail)).toBe(true);
+    expect(reflectionRecommendations(data, detail.milestones).map(({ id, activityId: destination }) => [id, destination]))
+      .toEqual([["REC04", uuid(31)], ["REC01", uuid(30)], ["REC05", activityId]]);
+    data.learningState.canWrite = false;
+    expect(reflectionRecommendations(data, detail.milestones).every(({ role }) => role !== "PRACTICE")).toBe(true);
+    data.milestones.reverse();
+    expect(matchesReflectionContent(data, detail)).toBe(false);
+  });
+});
+
+describe("Reflection Learner reads and reconciliation", () => {
+  it("opens on demand and displays a failed retry separately from current credit, with read-only expansion", async () => {
+    const app = setup({ model: { credit: fact }, reflection: reflect });
+    await screen.findByRole("heading", { name: "Tiến độ hoạt động hiện tại" });
+    expect(app.reads("/learning-reflection")).toHaveLength(0);
+    await app.user.click(button("Nhìn lại bài học"));
+    expect(await within(overviewPanel()).findByText((text, node) => node.tagName === "P" && node.textContent.includes("Lượt nộp phù hợp gần nhất · Chưa đạt · 0/3 điểm"))).toBeVisible();
+    expect(within(overviewPanel()).getByText("Ghi nhận đạt của hoạt động hiện tại vẫn có hiệu lực.")).toBeVisible();
+    await app.user.click(within(overviewPanel()).getByText("Nhìn lại từng câu"));
+    expect(within(overviewPanel()).getByText(/Đã xem đáp án trước khi trả lời · Trả lời chưa đúng/)).toBeVisible();
+    await app.user.click(button("Đóng phần nhìn lại"));
+    expect(app.calls.filter(({ method }) => method !== "get")).toHaveLength(0);
+    expect(app.reads("/learning-reflection")[0].params).toEqual({ contract });
+  });
+
+  it.each([403, 404])("hides previous FULL data during a GET and after an ordinary %s denial", async (status) => {
+    const held = gate();
+    let deny = false;
+    const app = setup({ reflection: async (config, model, copy) => {
+      if (!deny) return copy(reflection(model));
+      await held.promise;
+      return fail(config, status, 6005);
+    } });
+    await app.user.click(await screen.findByRole("button", { name: "Nhìn lại bài học" }));
+    await within(overviewPanel()).findByText("Nhìn lại từng câu");
+    deny = true;
+    act(() => { void app.client.invalidateQueries({ queryKey: keyForReflection(), exact: true }); });
+    await within(overviewPanel()).findByText("Đang tải dữ liệu nhìn lại…");
+    expect(within(overviewPanel()).queryByText("Nhìn lại từng câu")).toBeNull();
+    await act(async () => held.resolve());
+    expect(await within(overviewPanel()).findByText("Hiện không thể xem dữ liệu nhìn lại.")).toBeVisible();
+    expect(within(overviewPanel()).queryByText(/chưa hỗ trợ/)).toBeNull();
+  });
+
+  it("distinguishes an explicit route absence from ordinary denial", async () => {
+    const app = setup({ reflection: (config) => {
+      throw new AxiosError("Missing route", AxiosError.ERR_BAD_REQUEST, config, null, {
+        config, status: 404, data: { status: 404, error: "Not Found", path: "/deutsch-hub/api/v1" + config.url },
+      });
+    } });
+    await app.user.click(await screen.findByRole("button", { name: "Nhìn lại bài học" }));
+    expect(await within(overviewPanel()).findByText("Máy chủ chưa hỗ trợ phần nhìn lại.")).toBeVisible();
+    expect(button("Bắt đầu luyện tập")).toBeEnabled();
+  });
+
+  it("removes FULL facts when canonical data downgrades to a receipt", async () => {
+    let receipt = false;
+    const app = setup({ reflection: (config, model, copy) => copy(receipt
+      ? reflection(model, { summary: reflectedSummary(), disclosure: "RECEIPT", evidence: null }) : reflection(model)) });
+    await app.user.click(await screen.findByRole("button", { name: "Nhìn lại bài học" }));
+    await within(overviewPanel()).findByText("Nhìn lại từng câu");
+    receipt = true;
+    await act(async () => app.client.invalidateQueries({ queryKey: keyForReflection(), exact: true }));
+    expect(await within(overviewPanel()).findByText("Phần nhìn lại chỉ có tóm tắt của lượt này.")).toBeVisible();
+    expect(within(overviewPanel()).queryByText("Nhìn lại từng câu")).toBeNull();
+    expect(within(overviewPanel()).queryByText(/đã xem đáp án/i)).toBeNull();
+  });
+
+  it("cancels a pre-settlement Reflection GET during a remount without duplicating finalization", async () => {
+    const write = gate();
+    const oldRead = gate();
+    const oldStarted = gate();
+    let hold = false;
+    let closed = false;
+    const app = setup({ open: true,
+      mutate: async ({ config, body, suffix, commit }) => {
+        await write.promise;
+        const response = commit(body, suffix);
+        closed = true;
+        return ok(config, response);
+      },
+      reflection: async (_config, model, copy) => {
+        if (hold && !closed) {
+          oldStarted.resolve();
+          const old = reflection(model);
+          await oldRead.promise;
+          return copy(old);
+        }
+        return copy(reflection(model, closed ? {
+          summary: { ...model.attempt.summary }, disclosure: "RECEIPT", evidence: null,
+        } : undefined));
+      },
+    });
+    await app.user.click(await screen.findByRole("button", { name: "Nhìn lại bài học" }));
+    await within(overviewPanel()).findByText("Nhìn lại từng câu");
+    await issue(app, "finalize");
+    await navigate(app, nextLessonId);
+    await screen.findByRole("button", { name: "Từ vựng" });
+    await navigate(app, lessonId);
+    hold = true;
+    await app.user.click(await screen.findByRole("button", { name: "Nhìn lại bài học" }));
+    await oldStarted.promise;
+    expect(within(overviewPanel()).queryByText("Nhìn lại từng câu")).toBeNull();
+    await act(async () => write.resolve());
+    expect(await within(overviewPanel()).findByText("Phần nhìn lại chỉ có tóm tắt của lượt này.")).toBeVisible();
+    await act(async () => oldRead.resolve());
+    expect(within(overviewPanel()).queryByText("Nhìn lại từng câu")).toBeNull();
+    expect(app.writes()).toHaveLength(1);
+    expect(app.reads("/learning-reflection").every(({ id }) => id === lessonId)).toBe(true);
+  });
+
+  it("navigates to the real Vocabulary destination without Practice or credit writes", async () => {
+    const app = setup({ reflection: reflect });
+    await app.user.click(await screen.findByRole("button", { name: "Nhìn lại bài học" }));
+    await app.user.click(await within(overviewPanel()).findByRole("button", { name: /Thử nhớ lại.*Từ vựng/ }));
+    expect(await screen.findByRole("button", { name: "Luyện nhớ từ vựng" })).toBeVisible();
+    expect(app.calls.filter(({ method }) => method !== "get").map(({ suffix }) => suffix)).toEqual(["/learning-position"]);
+  });
+
+  it("refreshes after ordinary TEXT credit and marks inactive Reflection stale", async () => {
+    const app = setup({ model: { position: uuid(30) }, reflection: reflect, credit: true });
+    await app.user.click(await screen.findByRole("button", { name: "Nhìn lại bài học" }));
+    await within(overviewPanel()).findByText("Nhìn lại từng câu");
+    await app.user.click(button("Đóng phần nhìn lại"));
+    await app.user.click(await screen.findByRole("button", { name: "Xác nhận hoạt động" }));
+    await screen.findByText("Đã xác nhận nội dung hiện tại.");
+    expect(app.client.getQueryState(keyForReflection()).isInvalidated).toBe(true);
+    expect(app.reads("/learning-reflection")).toHaveLength(1);
+    await app.user.click(button("Nhìn lại bài học"));
+    expect(await within(overviewPanel()).findByText(/1\/7 hoạt động đủ điều kiện/)).toBeVisible();
+    expect(app.calls.filter(({ suffix }) => suffix.endsWith("/credit"))).toHaveLength(1);
+  });
+
+  it.each([false, true])("scopes pending reads across token rotation and account replacement (%s)", async (replace) => {
+    const old = gate();
+    const oldGeneration = getSessionGeneration();
+    const app = setup({ reflection: async (config, model, copy) => {
+      if (config._sessionGeneration === oldGeneration) await old.promise;
+      return copy(reflection(model, null));
+    } });
+    await app.user.click(await screen.findByRole("button", { name: "Nhìn lại bài học" }));
+    await waitFor(() => expect(app.reads("/learning-reflection")).toHaveLength(1));
+    const oldKey = keyForReflection();
+    if (replace) await act(async () => app.auth.current.setSession(loginResult("learner-b")));
+    else await act(async () => rotateAuthSession(refreshResult(), oldGeneration));
+    await act(async () => old.resolve());
+    if (replace) {
+      expect(screen.queryByRole("region", { name: "Nhìn lại bài học" })).toBeNull();
+      expect(app.client.getQueryState(oldKey)).toBeUndefined();
+    } else {
+      expect(await within(overviewPanel()).findByText("Chưa có lượt nộp phù hợp để nhìn lại.")).toBeVisible();
+      expect(app.reads("/learning-reflection")).toHaveLength(1);
+    }
+  });
+});
+
+describe("Reflection same-lesson authority", () => {
+  it("withholds evidence during a pending finalize across Activity changes and preserves the new selection", async () => {
+    const write = gate();
+    let finalized = false;
+    const app = setup({ open: true,
+      reflection: (_config, model, copy) => copy(reflection(model, finalized ? {
+        summary: model.attempt.summary, disclosure: "RECEIPT", evidence: null,
+      } : undefined)),
+      mutate: async ({ config, body, suffix, commit }) => {
+        await write.promise;
+        const response = commit(body, suffix);
+        finalized = true;
+        return ok(config, response);
+      },
+    });
+    await app.user.click(await screen.findByRole("button", { name: "Nhìn lại bài học" }));
+    await within(overviewPanel()).findByText("Nhìn lại từng câu");
+    await issue(app, "finalize");
+    expect(within(overviewPanel()).queryByText("Nhìn lại từng câu")).toBeNull();
+    await app.user.click(button("Từ vựng"));
+    expect(button("Luyện nhớ từ vựng")).toBeVisible();
+    await act(async () => write.resolve());
+    expect(await within(overviewPanel()).findByText("Phần nhìn lại chỉ có tóm tắt của lượt này.")).toBeVisible();
+    expect(button("Luyện nhớ từ vựng")).toBeVisible();
+    expect(app.writes()).toHaveLength(1);
+  });
+
+  it("refreshes the mounted projection after S2A confirmation and never requests Practice detail", async () => {
+    const lesson = structuredLesson();
+    lesson.activityFingerprints = Object.fromEntries(lesson.milestones.flatMap(({ activities }) =>
+      activities.map(({ id }) => [id, textFp])));
+    const app = setup({ model: { position: uuid(30), lesson }, reflection: reflect, credit: true });
+    await app.user.click(await screen.findByRole("button", { name: "Nhìn lại bài học" }));
+    await within(overviewPanel()).findByText(/0\/6 hoạt động đủ điều kiện/);
+    expect(within(overviewPanel()).queryByText("Nhìn lại từng câu")).toBeNull();
+    await app.user.click(button("Xác nhận hoạt động"));
+    await within(overviewPanel()).findByText(/1\/6 hoạt động đủ điều kiện/);
+    expect(app.reads("/learning-reflection")).toHaveLength(2);
+    expect(app.reads("/practice")).toHaveLength(0);
+  });
+
+  it("never suggests a new Practice in a completed enrollment", async () => {
+    const app = setup({ model: { canWrite: false }, reflection: reflect });
+    await app.user.click(await screen.findByRole("button", { name: "Nhìn lại bài học" }));
+    expect(await within(overviewPanel()).findByRole("button", { name: /Thử nhớ lại.*Từ vựng/ })).toBeVisible();
+    expect(within(overviewPanel()).queryByRole("button", { name: /· Luyện tập/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Bắt đầu luyện tập" })).toBeNull();
+    expect(app.calls.filter(({ method }) => method !== "get")).toHaveLength(0);
   });
 });
