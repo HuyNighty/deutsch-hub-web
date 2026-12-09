@@ -1,0 +1,67 @@
+name: Learner quality
+
+on:
+  push:
+    branches:
+      - ci/dh-ci-01-lr
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out the triggering revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node 24.19.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.19.0'
+          architecture: x64
+          package-manager-cache: false
+
+      - name: Set up exact npm 11.9.0
+        shell: bash
+        run: |
+          toolchain=$(mktemp -d "$RUNNER_TEMP/frontend-npm.XXXXXX")
+          curl --fail --silent --show-error --location \
+            https://registry.npmjs.org/npm/-/npm-11.9.0.tgz --output "$toolchain/npm.tgz"
+          printf '%s  %s\n' 5a172e3228e59d44cb9f44d5e83977178323bba3cc506016cae8e40b92ad418f \
+            "$toolchain/npm.tgz" | sha256sum --check --status
+          tar -xzf "$toolchain/npm.tgz" -C "$toolchain"
+          mkdir "$toolchain/bin"
+          ln -s "$toolchain/package/bin/npm-cli.js" "$toolchain/bin/npm"
+          printf '%s\n' "$toolchain/bin" >> "$GITHUB_PATH"
+
+      - name: Run Learner verification
+        id: verify
+        shell: bash
+        env:
+          EXPECTED_SOURCE_SHA: ${{ github.sha }}
+        run: scripts/ci/frontend-verify.sh "$RUNNER_TEMP/frontend-quality" "$EXPECTED_SOURCE_SHA"
+
+      - name: Upload verified quality evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-quality-${{ github.sha }}
+          path: ${{ runner.temp }}/frontend-quality/
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Upload safe verification failure summary
+        if: ${{ failure() && steps.verify.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: frontend-quality-${{ github.sha }}
+          path: ${{ runner.temp }}/frontend-quality/failure-summary.json
+          if-no-files-found: warn
+          retention-days: 3
